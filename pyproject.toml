@@ -1,3 +1,22 @@
+[project]
+name = "podcast-addict-transcription"
+version = "0.1.0"
+description = "Local-first pipeline: Podcast Addict downloads to transcripts, ad-cleaned and retained in Hindsight"
+requires-python = ">=3.10"
+dependencies = [
+    "faster-whisper>=1.2,<2",
+    "numpy>=2,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<9",
+]
+
+[tool.uv]
+# Flat scripts, not an installable package: sync only the dependencies.
+package = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

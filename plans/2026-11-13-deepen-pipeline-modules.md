@@ -4,12 +4,48 @@
 
 **Architecture:** Keep the five top-level scripts and their CLIs as entry points. Add three stdlib-only modules beside them (`intake.py`, `transcript.py`, `durable_queue.py`) and give the Ad classifier and Hindsight retention an injected function at their external dependency. No on-disk format changes: `seen.json`, sidecars, transcript JSON, `.ads.json`, pending and receipt files all keep their current shape and names, so no migration is needed and a rollback is `git revert` + restart.
 
-**Tech Stack:** Python 3.12, stdlib only for anything `ingest.py` imports (the systemd unit runs it with `/usr/bin/python3`, not the venv), pytest for tests, GitHub Actions.
+**Tech Stack:** Python 3.12 in a uv-managed `.venv` (`uv sync`, `uv run`), stdlib only for anything `ingest.py` imports, pytest for tests, GitHub Actions.
+
+## Status
+
+Updated after every step. The table is the authority; the task checkboxes below were not all ticked as the work landed.
+
+| Task | Status | Commits (branch `deepen-modules`) | Deviations from this plan |
+|---|---|---|---|
+| 0 Worktree, harness, CI | Done | e1483e8 | Built in this repo's branch, not `~/podcast-transcripts-dev`. Dependencies are managed with uv (`pyproject.toml`, `uv.lock`) instead of `requirements-dev.txt`. |
+| 1 Episode intake | Done | 20664b3 | `ingest.py` verification uses `uv run python` instead of `/usr/bin/python3`. |
+| 2 Transcript module | Done | 912b1e9 | None found: old renderers are gone (`git grep` clean). |
+| 3 Ad classifier seam | Done | 2d1db45 | None found. |
+| 4 Durable queue | Done | 5549648 | None found: no `os.replace` left in `postprocess.py` or `hindsight_save.py`. |
+| 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
+| 6 End-to-end check | Not started | — | — |
+| Deploy | Not started | — | Waits for Task 6 and an idle live queue. |
+| Follow-up: SQLite | Not started | — | See the section at the end. |
+
+**Post-review fixes (2026-12-02), all made:**
+
+1. Same-name uploads: identical bytes are ignored; different bytes replace the waiting copy; a copy being transcribed is never replaced (the new upload gets a hash-suffixed name).
+2. Token redacted from `logs/ingest.log` and the journal.
+3. Tooling runs in the uv environment (`uv sync --locked`, `uv run`).
+4. Durable queue: receipt-exists check, corrupt JSON quarantined to `.corrupt`, unique fsynced temp files, stale temps removed. Worker and postprocess threads are wake-driven, so no upload is stranded.
+5. Unused `WORK` directory removed from `transcribe.py`.
+6. `write_outputs` writes both files to temp files, then replaces them.
+7. Postprocess also runs every `PA_RETRY_SECONDS` (default 600) while anything is pending.
+8. Empty transcripts, and transcripts with every segment removed as an ad, are not sent to Hindsight.
+9. Not done, by decision.
+10. `backup/` is in `.gitignore`. The backup itself is in a secret gist, not in this repo.
+
+**Other changes:** CI compiles `git ls-files '*.py'`; tests added for every fix above; stale comments updated; `os.environ` reads left as they are; SQLite follow-up added at the end.
+
+## Log
+
+- **2026-12-02:** Verified Tasks 0–5 against the code. 70 tests pass under `uv run --locked pytest`. All four CLIs answer `--help`.
+- **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase
 
 - `~/podcast-transcripts` is the live deployment. `pa-ingest` is active and launches `transcribe.py` / `postprocess.py` from this directory for every Episode. **No task edits files in this directory**; all work happens in the worktree created in Task 0.
-- `ingest.py` runs under system Python. `intake.py` and anything else it imports must not need third-party packages.
+- `ingest.py` runs in the uv-managed `.venv`, as the systemd unit does. `intake.py` and anything else it imports must not need third-party packages.
 - Importing `ingest`, `postprocess`, `clean_transcript_ai` or `hindsight_save` reads `PA_ROOT` at import, and `ingest` also creates directories. The current smoke test therefore touches whatever `PA_ROOT` resolves to (by default the live tree). Task 0 fixes this before any other test is written.
 - Tasker depends on the HTTP status codes and JSON bodies of `/ingest`, `/complete`, `/health`, `/transcripts`. They stay byte-compatible except where a task says otherwise.
 - README invariants that tests must protect: raw `.md/.srt/.json` are never rewritten by cleaning; an uncleaned Transcript is never sent to Hindsight; only transcript text reaches the AI classifier.
@@ -39,6 +75,7 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - [ ] In the worktree: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`. `requirements-dev.txt` contains `pytest>=8,<9` only (tests never import `faster_whisper` or `numpy`; `transcribe.py` imports them lazily).
 - [ ] `tests/conftest.py`: before any project import, set `PA_ROOT` and `PA_OUTDIR` to a session temp directory and clear `PA_TOKEN`; add the repo root to `sys.path` so tests use plain `import intake` instead of the `importlib` loader in `test_smoke.py`.
 - [ ] `GLOSSARY.md` with the terms this plan uses: Episode, Upload, Sidecar, Transcript (raw), Clean transcript, Ad manifest, Retention, Receipt.
+- Done with uv instead (`pyproject.toml`, `uv.lock`); the requirements files were removed. CI runs `uv sync --locked`.
 - [ ] CI: keep the compile and secret-scan steps; add `pip install -r requirements-dev.txt` and `python -m pytest -q`. Extend the compile list as new modules appear.
 - [ ] README: replace the `py_compile`-only instructions with the pytest command.
 
@@ -71,8 +108,8 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q tests/test_intake.py tests/test_ingest_http.py`
 - Expected: all pass. `grep -n "seen.json\|\.failed\|\.part" ingest.py` returns no matches.
-- Run: `PA_ROOT=$(mktemp -d) PA_PORT=8799 PA_TOKEN=t /usr/bin/python3 ingest.py &` then `curl -s -H X-PA-Token:t http://127.0.0.1:8799/health`
-- Expected: JSON with `"ok": true` under system Python (proves stdlib-only), then kill the process.
+- Run: `PA_ROOT=$(mktemp -d) PA_PORT=8799 PA_TOKEN=t uv run python ingest.py &` then `curl -s -H X-PA-Token:t http://127.0.0.1:8799/health`
+- Expected: JSON with `"ok": true` from the uv environment, then kill the process.
 
 ## Task 2: Transcript module (candidate 2)
 
@@ -184,3 +221,18 @@ Expected: `"ok": true`, the same queue as before the restart, and `logs/ingest.l
 - Streaming uploads to disk instead of reading up to `PA_MAX_MB` into memory.
 - Removing the `?token=` query-parameter auth path.
 - Linting with ruff in CI.
+
+## Follow-up: keep Episode state in SQLite
+
+**Status:** not started. Deliberately after the deploy: it changes the on-disk format that this plan kept fixed.
+
+**Goal:** replace the three places Episode state lives today (`seen.json`, the `.json` Sidecars, and the `inbox/`, `staged/`, `archive/` directories with `.failed` renames) with one `state.sqlite` file, one row per Episode, and make every state change a single transaction.
+
+**Work:**
+- [ ] Schema: `episodes(sha256 PRIMARY KEY, name, show, status, received_at, completed_at, failed_at, meta JSON)` with `status` in `staged | queued | running | failed | archived`. Enable WAL and `busy_timeout`.
+- [ ] One-time import on first start: read `seen.json`, the Sidecars and the directory contents; keep the old files in place for one release so `git revert` still works.
+- [ ] Re-implement `Intake` on the table with the same public methods and the same return values, so `ingest.py` and the HTTP status codes do not change.
+- [ ] Tests: the existing `test_intake.py` and `test_ingest_http.py` pass unchanged; add an import test built from a copy of a live `seen.json` and directory tree.
+- [ ] Deploy with the usual rule: only when the live queue is empty and the worker is idle.
+
+**Why:** one transaction per state change removes the window between moving audio and writing the ledger, and makes "what is queued?" a query instead of a directory scan.

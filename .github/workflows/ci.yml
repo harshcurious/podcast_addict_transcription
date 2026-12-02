@@ -12,15 +12,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: '3.12'
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked
       - name: Compile Python sources
-        run: python -m py_compile ingest.py intake.py transcript.py durable_queue.py transcribe.py clean_transcript_ai.py postprocess.py hindsight_save.py
+        run: uv run --locked python -m py_compile $(git ls-files '*.py')
       - name: Run tests
-        run: |
-          python -m pip install -r requirements-dev.txt
-          python -m pytest -q
+        run: uv run --locked pytest -q
       - name: Check example configuration is sanitized
         run: |
           test ! -f config.env
