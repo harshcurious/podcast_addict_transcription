@@ -48,6 +48,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Checkboxes ticked to match the verified state: 37 done. Still unticked: worktree (Task 0), notify timeout of 30 s (Task 1), `save()` and `from_clean_path` (Task 2), the `build_payload` split (Task 5), and all of Task 6 and the SQLite follow-up.
 - **2026-12-02:** Added Task 7 (use an online transcript before transcribing, mirroring the Mac backfill). Deploy moved to after Task 7; D2 updated. Decisions D5–D6 are provisional until Task 7 starts.
 - **2026-12-02:** Task 7: owner decided to ignore robots.txt for third-party sites (D7). Added a README step for the Tasker profile headers.
+- **2026-12-02:** Bug found by the trial merge of the backfill branch: the receipt rule from the queue commit dropped new work under a name that had been accepted before (the backfill's `--force` redo, and a re-cleaned revision on the Pi). `DurableQueue.enqueue` now removes the old receipt first. Test added; 71 pass.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase

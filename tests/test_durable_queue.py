@@ -78,6 +78,17 @@ def test_unreadable_json_is_quarantined_and_not_retried(tmp_path):
     assert len(log) == 1
 
 
+def test_new_work_under_a_name_that_was_accepted_is_handled_again(tmp_path):
+    q = make(tmp_path)
+    q.enqueue("a.json", {"version": 1})
+    assert q.drain(lambda job: {"accepted": job["version"]}) == 0
+    q.enqueue("a.json", {"version": 2})  # e.g. a re-cleaned revision of the same Episode
+    seen = []
+    assert q.drain(lambda job: seen.append(job) or {"accepted": job["version"]}) == 0
+    assert seen == [{"version": 2}]
+    assert json.loads((tmp_path / "receipts" / "a.json").read_text()) == {"accepted": 2}
+
+
 def test_a_job_with_a_receipt_is_not_handled_again(tmp_path):
     q = make(tmp_path)
     q.enqueue("a.json", {"n": 1})

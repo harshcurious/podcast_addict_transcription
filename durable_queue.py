@@ -24,7 +24,13 @@ class DurableQueue:
         self._log = log
 
     def enqueue(self, filename, envelope):
-        """Persist a job. A job enqueued again under the same filename replaces the old one."""
+        """Persist a job. A job enqueued again under the same filename replaces the old one.
+
+        Any Receipt under that name is removed first: new work for the same key has not
+        been accepted yet, so the old acceptance must not make drain() skip it. The order
+        matters: a crash after the write, with the old Receipt still present, would lose it.
+        """
+        (self.receipts_dir / filename).unlink(missing_ok=True)
         return self._write(self.pending_dir / filename, envelope)
 
     def pending(self):
