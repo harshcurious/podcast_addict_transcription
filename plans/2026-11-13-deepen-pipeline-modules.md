@@ -19,6 +19,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 4 Durable queue | Done | 5549648 | None found: no `os.replace` left in `postprocess.py` or `hindsight_save.py`. |
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
 | 6 End-to-end check | Not started | — | — |
+| 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
 | Deploy | Not started | — | Waits for Task 6 and an idle live queue. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
 
@@ -45,6 +46,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Committed: ignore rules (`backup/`), `PA_RETRY_SECONDS` in the example config, README changes (uv commands, retry, same-name rule, redaction).
 - **2026-12-02:** Each commit tested in a clean worktree: dependencies and CI 55 passed; queue and cleaner 58 passed; intake and ingest 70 passed; README and ignore rules 70 passed.
 - **2026-12-02:** Checkboxes ticked to match the verified state: 37 done. Still unticked: worktree (Task 0), notify timeout of 30 s (Task 1), `save()` and `from_clean_path` (Task 2), the `build_payload` split (Task 5), and all of Task 6 and the SQLite follow-up.
+- **2026-12-02:** Added Task 7 (use an online transcript before transcribing, mirroring the Mac backfill). Deploy moved to after Task 7; D2 updated. Decisions D5–D6 are provisional until Task 7 starts.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase
@@ -60,9 +62,11 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | # | Decision | Default in this plan |
 |---|---|---|
 | D1 | What happens to a failed Episode | Its digest is released from `seen.json`, so re-uploading it from the phone queues it again. The `.failed` file is kept for inspection. No automatic retry. The owner is notified on Telegram through `hermes send` (`PA_NOTIFY_TARGET`, default `telegram`; empty disables). |
-| D2 | When changes reach the live service | Once, after Task 5, and only when the live queue is empty and the worker is idle. Before that, the whole pipeline is exercised with a small audio file in an isolated `PA_ROOT` on another port. |
+| D2 | When changes reach the live service | Once, after Task 7, and only when the live queue is empty and the worker is idle. Before that, the whole pipeline is exercised with a small audio file in an isolated `PA_ROOT` on another port. |
 | D3 | Commit shape | Branch `deepen-modules`, one commit per task, no pull requests, nothing pushed until asked. |
 | D4 | Scope of candidate 5 | Included. It also closes a gap where a Transcript is never cleaned if the service dies between transcription and queuing. |
+| D5 | Online transcripts before ASR on the Pi | On. Order: publisher, then third-party sites (`PA_THIRD_PARTY`), then YouTube only with `PA_YOUTUBE=1`. Local ASR runs only after every source gave a definite "no transcript" (404 or 410). Provisional until Task 7 starts. |
+| D6 | Outage handling for online lookups | A transient failure defers the Episode: no `.failed` file and no notification. It is retried every `PA_RETRY_SECONDS`, and after `PA_ONLINE_MAX_ATTEMPTS` (default 3) it is transcribed locally. Provisional until Task 7 starts. |
 
 Smaller choices made without asking: flat modules rather than a package (keeps systemd and README paths valid); the two retry queues keep their separate directories and file formats and share one implementation; the clean Transcript header names the models that actually classified it.
 
@@ -208,7 +212,37 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 **Verification:**
 - Expected: the artifacts above exist under the temp root and nothing under `~/podcast-transcripts` changed except through the live service itself.
 
-## Deploying (once, after Task 6, when the live queue is empty)
+## Task 7: Use an online transcript before transcribing (candidate 6)
+
+**Why:** the Mac backfill never transcribes an Episode while a transcript may be online: publisher, then third-party site, then YouTube captions, then local speech recognition (`backfill/backfill.py`, `obtain()`). The Pi transcribes every Upload, including ones with a published transcript. This task gives the Pi the same order, so it skips transcription when a transcript exists.
+
+**Prerequisite:** the publisher lookup needs the feed and episode URLs, which Tasker sends as `X-PA-Feed-URL` and `X-PA-Episode-URL`. The README documents these headers, but the example Tasker configuration does not send them yet. Third-party and YouTube lookups match on show and title, so they still work without the URLs.
+
+**Files:**
+- Create: `online_transcripts.py` (standard library only), holding the publisher and third-party lookups ported from `backfill/publisher_transcripts.py` and `backfill/third_party_transcripts.py`. YouTube is `backfill/youtube_captions.py` run through `yt-dlp`, and is optional.
+- Modify: `transcribe.py` (`--online-first`), `intake.py` (`defer`), `ingest.py` (retry rule), `config.env.example`, `README.md`.
+- Create: `tests/test_online_transcripts.py`.
+
+**Work:**
+- [ ] Move the lookup code into `online_transcripts.py`, keeping its outcome categories: a definite "no transcript" (404 or 410) moves on to the next source; a transient failure (timeout, DNS, connection error, 429, 5xx, yt-dlp asking for sign-in) is `LookupIncomplete`.
+- [ ] `transcribe.py --online-first`: try the publisher (sidecar `feed_url` and `episode_url`), then third-party sites (`PA_THIRD_PARTY`), then YouTube if `PA_YOUTUBE=1`. When a transcript is found, write it through `Transcript` with `transcript_source` set to the source, skip decoding and ASR, and queue postprocess as usual. Cleaning and retention still apply.
+- [ ] When every source returned a definite "no transcript", run ASR as before.
+- [ ] When a source returned `LookupIncomplete`, exit with code 4. `ingest.py` then calls `Intake.defer(job)`: the audio stays in `inbox/`, the Sidecar's `online_attempts` counter goes up, and the worker is woken again every `PA_RETRY_SECONDS` while any Episode is deferred. Deferral is not a failure: no `.failed` file and no notification.
+- [ ] After `PA_ONLINE_MAX_ATTEMPTS` deferrals, the Episode is transcribed locally, so an outage cannot hold it back for ever.
+- [ ] `config.env.example`: `PA_ONLINE_TRANSCRIPTS=1`, `PA_THIRD_PARTY=whipscribe,trackpodcasts`, `PA_YOUTUBE=0`, `PA_ONLINE_MAX_ATTEMPTS=3`.
+- [ ] README: state the rule that an Episode is never transcribed while a transcript may be online, and list the sources in order.
+- [ ] Tests with fake fetchers, all offline: a publisher transcript is found and ASR is never called; 404 at every source runs ASR; a transport error exits 4 and does not run ASR; the last allowed attempt runs ASR; `transcript_source` is recorded; the sidecar URLs reach the publisher lookup.
+
+**Open before deploy:**
+- The third-party sites were included in the Mac backfill on the earlier decision that robots.txt is not honoured. Confirm that the Pi may make the same requests.
+- The backfill branch `worktree-backfill-listened-episodes` is not merged. Either merge it first or copy the lookup code, and keep one copy after that.
+- Confirm that Tasker sends the feed and episode URLs.
+
+**Verification:**
+- Run: `uv run --locked pytest -q`. Expected: all pass, no network.
+- Run: `uv run python transcribe.py --help`. Expected: `--online-first` listed.
+
+## Deploying (once, after Task 7, when the live queue is empty)
 
 Not run until `/health` on the live service shows `"busy": false` and an empty queue.
 
