@@ -49,6 +49,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Added Task 7 (use an online transcript before transcribing, mirroring the Mac backfill). Deploy moved to after Task 7; D2 updated. Decisions D5–D6 are provisional until Task 7 starts.
 - **2026-12-02:** Task 7: owner decided to ignore robots.txt for third-party sites (D7). Added a README step for the Tasker profile headers.
 - **2026-12-02:** Bug found by the trial merge of the backfill branch: the receipt rule from the queue commit dropped new work under a name that had been accepted before (the backfill's `--force` redo, and a re-cleaned revision on the Pi). `DurableQueue.enqueue` now removes the old receipt first. Test added; 71 pass.
+- **2026-12-02:** Answer on the backfill merge: not yet safe. One CI conflict (keep ours), 13 uncommitted backfill changes (including the Task 7 lookups) that a merge would leave out, and the backfill tests have only run on macOS. Merged tree passes 139 tests. The merge has not been made.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase
@@ -239,7 +240,11 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - [ ] Tests with fake fetchers, all offline: a publisher transcript is found and ASR is never called; 404 at every source runs ASR; a transport error exits 4 and does not run ASR; the last allowed attempt runs ASR; `transcript_source` is recorded; the sidecar URLs reach the publisher lookup.
 
 **Open before deploy:**
-- The backfill branch `worktree-backfill-listened-episodes` is not merged. Either merge it first or copy the lookup code, and keep one copy after that.
+- Merge of the backfill branch `worktree-backfill-listened-episodes`. Not merged yet. Checked on 2026-12-02 in a throwaway worktree:
+  - One conflict, `.github/workflows/ci.yml`. Keep our version: it compiles `git ls-files '*.py'`, so it already covers `backfill/`. Everything else merges cleanly.
+  - With the receipt fix (commit 523e62e), the merged tree passes 139 tests (71 root, 68 backfill). Before that fix, the backfill's `--force` test failed.
+  - 13 changes in the backfill worktree are not committed, including `third_party_transcripts.py`, `youtube_captions.py` and their tests. A merge would leave them out, and Task 7 needs them. The owner decides whether to commit them first.
+  - The backfill tests have only run on macOS. CI runs on Ubuntu, so check them there after the merge.
 - Confirm that Tasker sends the feed and episode URLs.
 
 **Verification:**
