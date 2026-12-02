@@ -3,7 +3,6 @@
 A local-first pipeline that receives Podcast Addict downloads from Tasker, transcribes them on a Raspberry Pi with faster-whisper, removes ad-read segments using a structured AI classifier, and retains the cleaned transcript in a local Hindsight bank.
 
 Audio stays on the phone/Pi path. Only timestamped transcript text is sent to the configured AI cleaner. Raw transcript artifacts are immutable; cleaning creates separate derivatives.
-
 ## Architecture
 
 ```text
@@ -19,7 +18,7 @@ ingest.py + intake.py: token auth, SHA-256 dedupe, durable inbox, single worker
 transcribe.py: ffmpeg → 16 kHz mono → faster-whisper CPU int8
         │        raw .md + .srt + timestamped .json, then queues post-processing
         ▼
-postprocess.py: drains the durable queue, one process for both steps below
+postprocess.py: drains the durable queue after each transcript and periodically, one process for both steps below
         │
         ├─ clean_transcript_ai.py: structured ad-segment classification
         │        .clean.md + .ads.json audit manifest
@@ -31,14 +30,15 @@ Supporting modules: `transcript.py` owns the transcript files and their renderin
 
 If transcription of an episode fails, its audio is kept as `inbox/<name>.failed`, a message is sent through `hermes send` (see `PA_NOTIFY_TARGET`), and the episode can be uploaded again: download it again in Podcast Addict.
 
+An upload whose file name matches an Episode still waiting in the queue is ignored if its bytes are identical. If the bytes differ, the waiting copy is replaced, unless the worker is transcribing it at that moment; then the new upload is kept under a name with an eight-character hash suffix.
+
 The optional `/complete` endpoint supports a future completion gate, but it is disabled by default because Podcast Addict does not expose an authoritative played/completed broadcast.
 
 ## Requirements
 
 - Linux/macOS
-- Python 3.12 recommended
+- [`uv`](https://docs.astral.sh/uv/), which installs Python 3.12 (pinned in `.python-version`) and the locked dependencies
 - `ffmpeg` and `ffprobe`
-- `faster-whisper` dependencies from `requirements.txt`
 - Optional: Hermes CLI configured with an OpenCode provider for AI ad classification
 - Optional: local Hindsight at `PA_HINDSIGHT_URL`
 - Android phone with Podcast Addict and Tasker
@@ -49,8 +49,7 @@ The optional `/complete` endpoint supports a future completion gate, but it is d
 git clone https://github.com/harshcurious/podcast_addict_transcription.git ~/podcast-transcripts
 cd ~/podcast-transcripts
 
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+uv sync --no-dev   # creates .venv with the locked runtime dependencies
 cp config.env.example config.env
 $EDITOR config.env
 ```
@@ -122,6 +121,7 @@ Important settings in `config.env`:
 - `PA_CLEAN_FALLBACK_MODELS`: comma-separated fallback order
 - `PA_HINDSIGHT_BANK`: defaults to `podcast-addict`
 - `PA_NOTIFY_TARGET`: `hermes send` target for failure messages, default `telegram`; empty disables
+- `PA_RETRY_SECONDS`: seconds between retries of AI cleaning and Hindsight retention while anything is pending, default `600`
 - `PA_PYTHON`: interpreter for the transcription and post-processing child processes, default `.venv/bin/python` next to the code
 
 The default cleaner is `deepseek-v4.1-flash-free`, followed by free MiMo/Beam variants and paid MiMo only if all free endpoints are unavailable. Review the provider's current privacy and retention terms before sending transcript text.
@@ -140,17 +140,17 @@ logs/                   operational logs
 seen.json               SHA-256 dedupe state (a failed episode is removed from it)
 ```
 
-Raw `.md`, `.srt`, and `.json` files are never rewritten by the ad cleaner. The `.ads.json` file records selected segment IDs, intervals, model use, and reasons. If AI cleaning fails, the transcript remains pending and is not retained uncleaned in Hindsight.
+Raw `.md`, `.srt`, and `.json` files are never rewritten by the ad cleaner. The `.ads.json` file records selected segment IDs, intervals, model use, and reasons. If AI cleaning fails, the transcript remains pending and is not retained uncleaned in Hindsight. A transcript with no speech, or with every segment removed as an ad, is accepted without being retained.
 
 ## Manual commands
 
 ```bash
 # Transcribe one local file
-.venv/bin/python transcribe.py episode.mp3 --show "Some Podcast"
+uv run python transcribe.py episode.mp3 --show "Some Podcast"
 
 # Clean and retain an existing timestamped transcript
 set -a; . ./config.env; set +a
-.venv/bin/python postprocess.py out/some-podcast/episode.json
+uv run python postprocess.py out/some-podcast/episode.json
 
 # Check service
 TOKEN="$(grep -oP 'PA_TOKEN=\\K.*' config.env)"
@@ -161,6 +161,7 @@ curl -s -H "X-PA-Token:$TOKEN" http://127.0.0.1:8787/transcripts
 ## Security and privacy
 
 - `config.env` is never committed.
+- The shared token is redacted from `logs/ingest.log` and the journal.
 - Audio, transcripts, logs, queues, receipts, virtual environments, and dedupe state are never committed.
 - The HTTP endpoint is intended for a trusted LAN. Use a firewall or private overlay network if exposed beyond it.
 - The shared Tasker/Pi token should be rotated if it has ever been pasted into a public location or committed history.
@@ -169,9 +170,8 @@ curl -s -H "X-PA-Token:$TOKEN" http://127.0.0.1:8787/transcripts
 ## Development checks
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q
+uv sync              # also installs the dev group (pytest)
+uv run pytest -q
 ```
 
 The tests need neither `faster-whisper` nor a network. GitHub Actions runs a syntax check, the tests, and a basic repository secret scan on pushes and pull requests. Domain terms are defined in `GLOSSARY.md`.

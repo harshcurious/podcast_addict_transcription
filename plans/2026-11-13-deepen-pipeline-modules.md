@@ -40,8 +40,9 @@ Updated after every step. The table is the authority; the task checkboxes below 
 ## Log
 
 - **2026-12-02:** Verified Tasks 0–5 against the code. 70 tests pass under `uv run --locked pytest`. All four CLIs answer `--help`.
-- **2026-12-02:** Committed: dependencies and CI (with this status table); durable queue, postprocess, cleaner and transcribe fixes. Next: intake and ingest (same-name rules, token redaction, wake-driven loops), then the ignore and config docs, then the SQLite follow-up.
+- **2026-12-02:** Committed: dependencies and CI (with this status table); durable queue, postprocess, cleaner and transcribe fixes. Next: the README, example config and ignore rules (in progress), then verification of each commit in a clean worktree.
 - **2026-12-02:** Committed: intake and ingest (same-name rules, token redaction, wake-driven loops), with tests.
+- **2026-12-02:** Committed: ignore rules (`backup/`), `PA_RETRY_SECONDS` in the example config, README changes (uv commands, retry, same-name rule, redaction).
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase

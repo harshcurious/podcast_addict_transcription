@@ -34,3 +34,6 @@ __pycache__/
 .vscode/
 *.swp
 .superpowers/
+
+# Personal backups: kept out of git (a copy lives in a private gist)
+backup/
