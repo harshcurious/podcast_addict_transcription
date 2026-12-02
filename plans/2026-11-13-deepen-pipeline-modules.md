@@ -47,6 +47,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Each commit tested in a clean worktree: dependencies and CI 55 passed; queue and cleaner 58 passed; intake and ingest 70 passed; README and ignore rules 70 passed.
 - **2026-12-02:** Checkboxes ticked to match the verified state: 37 done. Still unticked: worktree (Task 0), notify timeout of 30 s (Task 1), `save()` and `from_clean_path` (Task 2), the `build_payload` split (Task 5), and all of Task 6 and the SQLite follow-up.
 - **2026-12-02:** Added Task 7 (use an online transcript before transcribing, mirroring the Mac backfill). Deploy moved to after Task 7; D2 updated. Decisions D5–D6 are provisional until Task 7 starts.
+- **2026-12-02:** Task 7: owner decided to ignore robots.txt for third-party sites (D7). Added a README step for the Tasker profile headers.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase
@@ -67,6 +68,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | D4 | Scope of candidate 5 | Included. It also closes a gap where a Transcript is never cleaned if the service dies between transcription and queuing. |
 | D5 | Online transcripts before ASR on the Pi | On. Order: publisher, then third-party sites (`PA_THIRD_PARTY`), then YouTube only with `PA_YOUTUBE=1`. Local ASR runs only after every source gave a definite "no transcript" (404 or 410). Provisional until Task 7 starts. |
 | D6 | Outage handling for online lookups | A transient failure defers the Episode: no `.failed` file and no notification. It is retried every `PA_RETRY_SECONDS`, and after `PA_ONLINE_MAX_ATTEMPTS` (default 3) it is transcribed locally. Provisional until Task 7 starts. |
+| D7 | robots.txt for third-party sites | Not checked, on the Pi as on the Mac. Decided by the owner on 2026-12-02. |
 
 Smaller choices made without asking: flat modules rather than a package (keeps systemd and README paths valid); the two retry queues keep their separate directories and file formats and share one implementation; the clean Transcript header names the models that actually classified it.
 
@@ -231,10 +233,11 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - [ ] After `PA_ONLINE_MAX_ATTEMPTS` deferrals, the Episode is transcribed locally, so an outage cannot hold it back for ever.
 - [ ] `config.env.example`: `PA_ONLINE_TRANSCRIPTS=1`, `PA_THIRD_PARTY=whipscribe,trackpodcasts`, `PA_YOUTUBE=0`, `PA_ONLINE_MAX_ATTEMPTS=3`.
 - [ ] README: state the rule that an Episode is never transcribed while a transcript may be online, and list the sources in order.
+- [ ] README: add an "Updating the Tasker profile" section with the exact steps to add the `X-PA-Feed-URL` and `X-PA-Episode-URL` headers to the Net → HTTP Request action. Find which Tasker variables hold the feed and episode URLs in the Podcast Addict broadcast (check the extras with Tasker's Monitor or Test) and write those names in; do not guess them. If a URL is not available, say so in the section; the lookup then falls back to show and title.
+- [ ] Third-party lookups do not check robots.txt (decided by the owner, see D7).
 - [ ] Tests with fake fetchers, all offline: a publisher transcript is found and ASR is never called; 404 at every source runs ASR; a transport error exits 4 and does not run ASR; the last allowed attempt runs ASR; `transcript_source` is recorded; the sidecar URLs reach the publisher lookup.
 
 **Open before deploy:**
-- The third-party sites were included in the Mac backfill on the earlier decision that robots.txt is not honoured. Confirm that the Pi may make the same requests.
 - The backfill branch `worktree-backfill-listened-episodes` is not merged. Either merge it first or copy the lookup code, and keep one copy after that.
 - Confirm that Tasker sends the feed and episode URLs.
 
