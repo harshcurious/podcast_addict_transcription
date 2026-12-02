@@ -11,13 +11,17 @@ HTTP (default port 8787):
 Auth: shared token in the `X-PA-Token` header or `token` query param
       (set PA_TOKEN in config.env; if unset, auth is disabled -- LAN only either way).
 
-Queue: files land in $PA_ROOT/inbox, a worker thread transcribes them one at a time
-       (single-threaded on purpose: faster-whisper already uses every core).
+Queue: uploads land in $PA_ROOT/inbox (or staged/ until /complete). One worker thread, woken
+       by uploads, transcribes them one at a time (faster-whisper already uses every core).
+       A second thread drains AI cleaning and Hindsight retention: woken after each
+       transcript, and every PA_RETRY_SECONDS while anything is still pending.
+Logs:  the token is redacted from every line written to the journal and logs/ingest.log.
 """
 import email.parser
 import email.policy
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -39,19 +43,28 @@ MAX_BYTES = int(os.environ.get("PA_MAX_MB", "800")) * 1024 * 1024
 KEEP_AUDIO = os.environ.get("PA_KEEP_AUDIO", "1") not in ("0", "false", "no")
 REQUIRE_COMPLETED = os.environ.get("PA_REQUIRE_COMPLETED", "1").lower() not in ("0", "false", "no")
 NOTIFY_TARGET = os.environ.get("PA_NOTIFY_TARGET", "telegram").strip()
+RETRY_SECONDS = int(os.environ.get("PA_RETRY_SECONDS", "600"))
 HERMES = (os.environ.get("PA_NOTIFY_HERMES") or os.environ.get("PA_CLEAN_HERMES")
           or os.path.expanduser("~/.local/bin/hermes"))
 
-worker_lock = threading.Lock()
-postprocess_lock = threading.Lock()
-postprocess_again = threading.Event()
+# Set by uploads and /complete (work_wake) and after each transcript (postprocess_wake).
+# Both threads also run on their own: at startup, and the postprocess thread on RETRY_SECONDS.
+work_wake = threading.Event()
+postprocess_wake = threading.Event()
 state = {"received": 0, "transcribed": 0, "failed": 0, "last": None, "busy": False}
+
+_TOKEN_IN_TEXT = re.compile(r'((?:[?&]token=|X-PA-Token:\s*))[^&\s"\']+', re.IGNORECASE)
+
+
+def redact(text):
+    """Hide the shared token wherever it appears in a log line (query string or header)."""
+    return _TOKEN_IN_TEXT.sub(r"\1REDACTED", text)
 
 
 def log(*a):
     """Print to stdout (journal) AND append to logs/ingest.log so request history
     survives reboots - journald user logs here are volatile and get wiped."""
-    line = time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)
+    line = redact(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(x) for x in a))
     print(line, flush=True)
     try:
         os.makedirs(LOGDIR, exist_ok=True)
@@ -232,25 +245,27 @@ def _flush_postprocess():
         return subprocess.call(cmd, stdout=lf, stderr=subprocess.STDOUT)
 
 
-def run_postprocess(flush=_flush_postprocess):
-    """Drain AI cleaning + Hindsight retention without blocking the ASR worker.
+def run_forever(step, wake, interval=None, stop=None):
+    """Call step() whenever `wake` is set, and also every `interval` seconds if given.
 
-    One drain runs at a time. A request that arrives while one is running makes it run
-    once more afterwards, so a Transcript queued mid-drain is not left waiting.
+    The flag is cleared before step() runs. A set() that arrives while step() is running
+    therefore starts another pass, so work queued during a pass is never left waiting for
+    a wake-up that was already consumed.
     """
-    if not postprocess_lock.acquire(blocking=False):
-        postprocess_again.set()
-        return
-    try:
-        while True:
-            postprocess_again.clear()
-            rc = flush()
-            if rc:
-                log(f"postprocess pending rc={rc}; durable queue will retry")
-            if not postprocess_again.is_set():
-                return
-    finally:
-        postprocess_lock.release()
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        wake.wait(interval)
+        wake.clear()
+        if stop.is_set():
+            return
+        step()
+
+
+def postprocess_pass(flush=_flush_postprocess):
+    """One drain of AI cleaning + Hindsight retention, in its own process."""
+    rc = flush()
+    if rc:
+        log(f"postprocess still pending rc={rc}; will retry")
 
 
 def run_transcribe(job):
@@ -281,16 +296,15 @@ def notify_failure(name, detail):
         log(f"failure notification not sent: {exc}")
 
 
-def _postprocess_in_background():
-    threading.Thread(target=run_postprocess, daemon=True).start()
+def _wake_postprocess():
+    postprocess_wake.set()
 
 
-def worker(intake, *, transcribe=run_transcribe, notify=notify_failure,
-           postprocess=_postprocess_in_background):
-    if not worker_lock.acquire(blocking=False):
-        return
+def drain_jobs(intake, *, transcribe=run_transcribe, notify=notify_failure,
+               postprocess=_wake_postprocess):
+    """Transcribe every queued Episode, oldest name first, until the queue is empty."""
+    state["busy"] = True
     try:
-        state["busy"] = True
         while True:
             job = intake.next_job()
             if job is None:
@@ -316,7 +330,6 @@ def worker(intake, *, transcribe=run_transcribe, notify=notify_failure,
                 notify(job.name, f"rc={rc}")
     finally:
         state["busy"] = False
-        worker_lock.release()
 
 
 def main():
@@ -325,14 +338,16 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     intake = Intake(ROOT, keep_audio=KEEP_AUDIO, require_completed=REQUIRE_COMPLETED)
 
-    def start_worker():
-        threading.Thread(target=worker, args=(intake,), daemon=True).start()
-
     log(f"pa-ingest listening on 0.0.0.0:{PORT}  root={ROOT}  out={OUT}  "
-        f"auth={'on' if TOKEN else 'off'}  keep_audio={KEEP_AUDIO}")
-    threading.Thread(target=run_postprocess, daemon=True).start()
-    start_worker()
-    build_server(intake, token=TOKEN, on_queued=start_worker).serve_forever()
+        f"auth={'on' if TOKEN else 'off'}  keep_audio={KEEP_AUDIO}  "
+        f"retry={RETRY_SECONDS}s")
+    threading.Thread(target=run_forever, args=(lambda: drain_jobs(intake), work_wake),
+                     daemon=True).start()
+    threading.Thread(target=run_forever, args=(postprocess_pass, postprocess_wake, RETRY_SECONDS),
+                     daemon=True).start()
+    work_wake.set()  # Episodes left in the queue by a previous run
+    postprocess_wake.set()  # Transcripts left pending by a previous run
+    build_server(intake, token=TOKEN, on_queued=work_wake.set).serve_forever()
 
 
 if __name__ == "__main__":

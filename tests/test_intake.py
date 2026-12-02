@@ -157,3 +157,62 @@ def test_existing_ledger_and_queue_survive_a_restart(tmp_path):
     second = Intake(tmp_path)
     assert second.accept(b"audio", raw_name="ep.mp3").status == "duplicate"
     assert second.next_job().name == "ep.mp3"
+
+
+def test_same_name_same_bytes_is_a_duplicate_and_the_queued_file_is_untouched(tmp_path):
+    intake = Intake(tmp_path)
+    intake.accept(b"one", raw_name="ep.mp3")
+    (tmp_path / "seen.json").unlink()  # ledger lost: the file on disk still decides
+    again = intake.accept(b"one", raw_name="ep.mp3")
+    assert again.status == "duplicate"
+    assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"one"
+    assert sorted(os.listdir(tmp_path / "inbox")) == ["ep.mp3", "ep.mp3.json"]
+    assert list(ledger(tmp_path)) == [again.sha256]
+
+
+def test_same_name_different_bytes_replaces_the_waiting_copy(tmp_path):
+    intake = Intake(tmp_path)
+    old = intake.accept(b"old", raw_name="ep.mp3", fields={"source_app": "old"})
+    new = intake.accept(b"new!", raw_name="ep.mp3", fields={"source_app": "new"})
+    assert new.status == "queued"
+    assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"new!"
+    assert json.loads((tmp_path / "inbox" / "ep.mp3.json").read_text())["source_app"] == "new"
+    assert list(ledger(tmp_path)) == [new.sha256]
+    assert old.sha256 not in ledger(tmp_path)
+
+
+def test_same_name_while_transcribing_is_kept_under_a_new_name(tmp_path):
+    intake = Intake(tmp_path)
+    intake.accept(b"old", raw_name="ep.mp3")
+    job = intake.next_job()
+    again = intake.accept(b"new!", raw_name="ep.mp3")
+    assert again.name.startswith("ep [") and again.name.endswith("].mp3")
+    assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"old"
+    intake.finish(job, ok=True)
+    assert (tmp_path / "archive" / "ep.mp3").read_bytes() == b"old"
+    assert intake.next_job().name == again.name
+
+
+def test_completing_a_staged_episode_replaces_a_different_queued_copy(tmp_path):
+    intake = Intake(tmp_path)
+    intake.accept(b"old", raw_name="ep.mp3")
+    intake.require_completed = True
+    intake.accept(b"new!", raw_name="ep.mp3")
+    done = intake.complete("ep.mp3", completed_at="2026-01-01T10:00:00")
+    assert done.status == "queued_after_completion"
+    assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"new!"
+    assert not (tmp_path / "staged" / "ep.mp3").exists()
+    assert list(ledger(tmp_path)) == [done.meta["sha256"]]
+
+
+def test_completing_a_staged_copy_identical_to_the_queued_one_drops_it(tmp_path):
+    import hashlib
+
+    intake = Intake(tmp_path)
+    intake.accept(b"same", raw_name="ep.mp3")
+    (tmp_path / "staged" / "ep.mp3").write_bytes(b"same")
+    (tmp_path / "staged" / "ep.mp3.json").write_text(
+        json.dumps({"sha256": hashlib.sha256(b"same").hexdigest()}))
+    assert intake.complete("ep.mp3").status == "already_queued"
+    assert not (tmp_path / "staged" / "ep.mp3").exists()
+    assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"same"

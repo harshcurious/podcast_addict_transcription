@@ -74,7 +74,7 @@ def test_worker_archives_success_and_reports_failure(tmp_path):
     intake.accept(b"bad", raw_name="b-bad.mp3")
     notified = []
 
-    ingest.worker(intake,
+    ingest.drain_jobs(intake,
                   transcribe=lambda job: 0 if job.name == "a-good.mp3" else 3,
                   notify=lambda name, detail: notified.append((name, detail)),
                   postprocess=lambda: None)
@@ -95,7 +95,7 @@ def test_worker_survives_a_transcriber_that_cannot_start(tmp_path):
     def boom(job):
         raise OSError("no interpreter")
 
-    ingest.worker(intake, transcribe=boom,
+    ingest.drain_jobs(intake, transcribe=boom,
                   notify=lambda name, detail: notified.append(name),
                   postprocess=lambda: None)
     assert notified == ["ep.mp3"]
@@ -111,3 +111,26 @@ def test_notification_is_skipped_without_a_target_and_never_raises(monkeypatch):
     monkeypatch.setattr(ingest, "NOTIFY_TARGET", "telegram")
     ingest.notify_failure("ep.mp3", "rc=1")
     assert calls[0][0][:4] == [ingest.HERMES, "send", "--to", "telegram"]
+
+
+@pytest.mark.parametrize("line", [
+    "GET /health?token=sekrit-123 HTTP/1.1",
+    "POST /ingest?name=a.mp3&token=sekrit-123&show=x HTTP/1.1",
+    "X-PA-Token: sekrit-123",
+])
+def test_redact_hides_the_token_wherever_it_appears(line):
+    out = ingest.redact(line)
+    assert "sekrit-123" not in out
+    assert "REDACTED" in out
+
+
+def test_token_in_query_never_reaches_the_log(server, tmp_path, monkeypatch):
+    base, _, _ = server
+    log_file = tmp_path / "ingest.log"
+    monkeypatch.setattr(ingest, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(ingest, "LOG_FILE", str(log_file))
+    assert call(base + "/health?token=secret")[0] == 200
+    text = log_file.read_text()
+    assert "GET /health" in text
+    assert "secret" not in text
+    assert "token=REDACTED" in text

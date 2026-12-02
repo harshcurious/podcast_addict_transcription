@@ -3,7 +3,7 @@
 Owns the staged/inbox/archive directories, the Sidecar files, the dedupe Ledger
 (seen.json) and the state of each queued job. Callers never touch those files directly.
 
-Standard library only: the HTTP server that imports this runs under the system Python.
+Standard library only, so it needs no third-party packages in the project environment.
 """
 import hashlib
 import json
@@ -104,6 +104,20 @@ def _unlink(path):
         pass
 
 
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _unique_name(name, digest):
+    """A name that cannot collide with the copy already queued under `name`."""
+    stem, ext = os.path.splitext(name)
+    return f"{stem} [{digest[:8]}]{ext}"
+
+
 class Intake:
     def __init__(self, root, *, keep_audio=True, require_completed=False, now=_now):
         self.root = str(root)
@@ -115,6 +129,7 @@ class Intake:
         self._archive = os.path.join(self.root, "archive")
         self._ledger = os.path.join(self.root, "seen.json")
         self._lock = threading.Lock()
+        self._running = set()  # names claimed by next_job() and not yet finish()ed
         for d in (self._inbox, self._staged, self._archive):
             os.makedirs(d, exist_ok=True)
 
@@ -126,18 +141,37 @@ class Intake:
 
         `fields` are extra Sidecar entries the caller extracted from the request
         (source_app, feed_url, ...). They are stored as given.
+
+        A file already waiting under the same name is decided by its contents: identical
+        bytes are ignored (the Upload is a duplicate); different bytes replace it. A copy
+        that the worker is transcribing right now is never replaced; the new Upload is
+        stored under a name with the first eight digits of its SHA-256 instead.
         """
         name = safe_name(raw_name or "episode.mp3")
         if os.path.splitext(name)[1].lower() not in AUDIO_EXT:
             raise UnsupportedAudio(name)
         show = (show_hint or "").strip() or show_from_path(phone_path) or show_from_name(name)
         digest = hashlib.sha256(payload).hexdigest()
-        target = self._staged if self.require_completed else self._inbox
-        dest = os.path.join(target, name)
         with self._lock:
             seen = _read_json(self._ledger)
             if digest in seen:
                 return Accepted("duplicate", name, show, digest, seen[digest])
+            clashes = {p: _sha256_file(p) for p in self._queued_copies(name)}
+            if digest in clashes.values():
+                entry = {"name": name, "at": self._now()}
+                seen[digest] = entry
+                _write_json(self._ledger, seen, indent=1)
+                return Accepted("duplicate", name, show, digest, entry)
+            if clashes:
+                if name in self._running:
+                    name = _unique_name(name, digest)
+                else:
+                    for path, old in clashes.items():
+                        _unlink(path)
+                        _unlink(path + ".json")
+                        seen.pop(old, None)
+            target = self._staged if self.require_completed else self._inbox
+            dest = os.path.join(target, name)
             tmp = dest + ".part"
             with open(tmp, "wb") as f:
                 f.write(payload)
@@ -154,34 +188,68 @@ class Intake:
         return Accepted(status, name, show, digest)
 
     def complete(self, raw_name, *, completed_at="", source=""):
-        """Release a staged Episode to the queue once the phone reports it was played."""
+        """Release a staged Episode to the queue once the phone reports it was played.
+
+        Same-name rules as `accept`: identical audio already queued makes the staged copy
+        redundant; different audio replaces the queued copy unless the worker is on it.
+        """
         name = safe_name(raw_name)
-        staged_audio = os.path.join(self._staged, name)
-        inbox_audio = os.path.join(self._inbox, name)
+        staged_path = os.path.join(self._staged, name)
         with self._lock:
-            if not os.path.exists(staged_audio):
-                if os.path.exists(inbox_audio):
+            if not os.path.exists(staged_path):
+                if os.path.exists(os.path.join(self._inbox, name)):
                     return Completed("already_queued", name)
                 if os.path.exists(os.path.join(self._archive, name)):
                     return Completed("already_processed", name)
                 return Completed("not_found", name)
-            meta = _read_json(staged_audio + ".json")
+            meta = _read_json(staged_path + ".json")
             meta["completed_at"] = completed_at.strip() or self._now()
             meta["completion_source"] = (source.strip() or "Tasker")[:100]
-            _write_json(inbox_audio + ".json", meta, indent=2)
-            os.replace(staged_audio, inbox_audio)
-            _unlink(staged_audio + ".json")
-        return Completed("queued_after_completion", name, meta)
+            digest = meta.get("sha256") or _sha256_file(staged_path)
+            seen = _read_json(self._ledger)
+            final = name
+            queued_path = os.path.join(self._inbox, final)
+            if os.path.exists(queued_path):
+                old = _sha256_file(queued_path)
+                if old == digest:
+                    _unlink(staged_path)
+                    _unlink(staged_path + ".json")
+                    return Completed("already_queued", name)
+                if name in self._running:
+                    final = _unique_name(name, digest)
+                    queued_path = os.path.join(self._inbox, final)
+                else:
+                    _unlink(queued_path)
+                    _unlink(queued_path + ".json")
+                    seen.pop(old, None)
+            _write_json(queued_path + ".json", meta, indent=2)
+            os.replace(staged_path, queued_path)
+            _unlink(staged_path + ".json")
+            prior = seen.get(digest)
+            at = prior.get("at") if isinstance(prior, dict) else None
+            seen[digest] = {"name": final, "at": at or meta.get("received_at") or self._now()}
+            _write_json(self._ledger, seen, indent=1)
+        return Completed("queued_after_completion", final, meta)
+
+    def _queued_copies(self, name):
+        """Audio files waiting under `name` in the queue or in staging."""
+        paths = (os.path.join(self._inbox, name), os.path.join(self._staged, name))
+        return [p for p in paths if os.path.exists(p)]
 
     # -- Jobs ------------------------------------------------------------------------
 
     def next_job(self):
-        """The oldest-named queued Episode, or None. Does not claim it: one worker only."""
-        for name in sorted(os.listdir(self._inbox)):
-            if name.endswith(_NOT_AUDIO) or os.path.splitext(name)[1].lower() not in AUDIO_EXT:
-                continue
-            path = os.path.join(self._inbox, name)
-            return Job(name, path, path + ".json", _read_json(path + ".json"))
+        """The oldest-named queued Episode, claimed for the caller, or None.
+
+        One worker only: a claimed Episode stays claimed until `finish` is called for it.
+        """
+        with self._lock:
+            for name in sorted(os.listdir(self._inbox)):
+                if name.endswith(_NOT_AUDIO) or os.path.splitext(name)[1].lower() not in AUDIO_EXT:
+                    continue
+                path = os.path.join(self._inbox, name)
+                self._running.add(name)
+                return Job(name, path, path + ".json", _read_json(path + ".json"))
         return None
 
     def finish(self, job, ok):
@@ -191,6 +259,7 @@ class Intake:
         releases its digest from the Ledger, so the same Episode can be uploaded again.
         """
         with self._lock:
+            self._running.discard(job.name)
             _unlink(job.meta_path)
             if ok:
                 if self.keep_audio:
