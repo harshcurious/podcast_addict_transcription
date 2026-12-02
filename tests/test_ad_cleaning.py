@@ -145,3 +145,11 @@ def test_config_from_env():
     assert config.models == ["m", "a", "b"]
     assert config.retries == 0
     assert CleanerConfig.from_env({}).models[0] == "deepseek-v4.1-flash-free"
+
+
+def test_output_pair_is_written_without_leaving_temp_files(tmp_path):
+    t = make_transcript(tmp_path)
+    result = clean(t, Script(answer([2])), CONFIG, sleep=no_sleep)
+    write_outputs(t, result, CONFIG)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []
+    assert t.clean_path.exists() and t.ads_path.exists()

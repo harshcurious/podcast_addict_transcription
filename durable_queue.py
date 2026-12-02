@@ -1,14 +1,20 @@
 """A crash-safe retry queue kept as one JSON file per job.
 
-    pending/<name>.json   work that has not been accepted downstream yet
-    receipts/<name>.json  proof that it was; written when a handler succeeds
+    pending/<name>.json          work that has not been accepted downstream yet
+    receipts/<name>.json         proof that it was; written when a handler succeeds
+    pending/<name>.json.corrupt  a job file that is not valid JSON, kept for inspection
 
 A job is on disk before any work starts and stays there until its Receipt is written, so
-a crash at any point leaves it to be retried by the next drain. Standard library only.
+a crash at any point leaves it to be retried by the next drain. A job whose Receipt already
+exists is not handled again; only its pending file is removed. Standard library only.
 """
 import json
 import os
 import pathlib
+import tempfile
+import time
+
+STALE_TEMP_SECONDS = 3600
 
 
 class DurableQueue:
@@ -23,6 +29,7 @@ class DurableQueue:
 
     def pending(self):
         self.pending_dir.mkdir(parents=True, exist_ok=True)
+        self._remove_stale_temps()
         return sorted(self.pending_dir.glob("*.json"))
 
     def drain(self, handler):
@@ -34,8 +41,21 @@ class DurableQueue:
         """
         still_pending = 0
         for path in self.pending():
+            if (self.receipts_dir / path.name).exists():
+                # Accepted on an earlier drain; only removing the pending file was lost.
+                path.unlink(missing_ok=True)
+                continue
             try:
-                receipt = handler(json.loads(path.read_text(encoding="utf-8")))
+                envelope = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                self._quarantine(path, exc)
+                continue
+            except OSError as exc:
+                self._log(f"ERROR job {path.name} kept pending: {exc!r}")
+                still_pending += 1
+                continue
+            try:
+                receipt = handler(envelope)
             except Exception as exc:
                 self._log(f"ERROR job {path.name} kept pending: {exc!r}")
                 receipt = None
@@ -43,13 +63,39 @@ class DurableQueue:
                 still_pending += 1
                 continue
             self._write(self.receipts_dir / path.name, receipt)
-            path.unlink()
+            path.unlink(missing_ok=True)
         return still_pending
+
+    def _quarantine(self, path, exc):
+        target = path.with_name(path.name + ".corrupt")
+        os.replace(path, target)
+        self._log(f"ERROR job {path.name} is not valid JSON ({exc}); moved to {target.name}")
+
+    def _remove_stale_temps(self):
+        """Delete temp files left by a crash. Recent ones may belong to a write in progress."""
+        cutoff = time.time() - STALE_TEMP_SECONDS
+        for directory in (self.pending_dir, self.receipts_dir):
+            for tmp in directory.glob(".*.tmp") if directory.exists() else ():
+                try:
+                    if tmp.stat().st_mtime < cutoff:
+                        tmp.unlink()
+                except OSError:
+                    pass
 
     @staticmethod
     def _write(path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return path

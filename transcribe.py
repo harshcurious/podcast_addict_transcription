@@ -28,7 +28,6 @@ from transcript import Transcript
 
 DEFAULT_MODEL = os.environ.get("PA_MODEL", "base.en")
 DEFAULT_OUT = os.environ.get("PA_OUTDIR", os.path.expanduser("~/podcast-transcripts/out"))
-WORK = os.environ.get("PA_WORK", os.path.expanduser("~/podcast-transcripts/work"))
 BEAM = int(os.environ.get("PA_BEAM", "1"))
 THREADS = int(os.environ.get("PA_THREADS", str(os.cpu_count() or 4)))
 
@@ -109,7 +108,6 @@ def main():
     description = plain_text(media_tags.get("description") or media_tags.get("lyrics-eng")
                              or media_tags.get("lyrics") or media_tags.get("comment"))
 
-    os.makedirs(WORK, exist_ok=True)
     log(f"decoding {os.path.basename(src)} ({duration/60:.1f} min) with ffmpeg")
     t_dec = time.time()
     audio = decode_to_pcm(src)

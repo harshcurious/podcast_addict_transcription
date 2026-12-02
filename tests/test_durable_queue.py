@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from durable_queue import DurableQueue
 
 
@@ -62,23 +64,55 @@ def test_a_crashing_handler_keeps_its_job_and_does_not_block_the_rest(tmp_path):
     assert "a.json" in log[0] and "boom" in log[0]
 
 
-def test_unreadable_job_file_is_kept_and_reported(tmp_path):
+def test_unreadable_json_is_quarantined_and_not_retried(tmp_path):
     log = []
     q = make(tmp_path, log)
     (tmp_path / "pending").mkdir()
     (tmp_path / "pending" / "bad.json").write_text("{nope")
-    assert q.drain(lambda job: {"ok": True}) == 1
-    assert names(tmp_path / "pending") == ["bad.json"]
+    calls = []
+    assert q.drain(lambda job: calls.append(job) or {"ok": True}) == 0
+    assert calls == []
+    assert names(tmp_path / "pending") == ["bad.json.corrupt"]
+    assert len(log) == 1 and "moved to bad.json.corrupt" in log[0]
+    assert q.drain(lambda job: {"ok": True}) == 0
     assert len(log) == 1
 
 
-def test_jobs_left_by_a_previous_process_are_drained(tmp_path):
-    make(tmp_path).enqueue("a.json", {"n": 1})
-    (tmp_path / "pending" / "half-written.tmp").write_text("{")
-    restarted = make(tmp_path)
-    assert [p.name for p in restarted.pending()] == ["a.json"]
-    assert restarted.drain(lambda job: {"ok": True}) == 0
+def test_a_job_with_a_receipt_is_not_handled_again(tmp_path):
+    q = make(tmp_path)
+    q.enqueue("a.json", {"n": 1})
+    (tmp_path / "receipts").mkdir()
+    (tmp_path / "receipts" / "a.json").write_text('{"done": true}')  # crash before unlink
+    calls = []
+    assert q.drain(lambda job: calls.append(job) or {"ok": True}) == 0
+    assert calls == []
+    assert names(tmp_path / "pending") == []
+    assert json.loads((tmp_path / "receipts" / "a.json").read_text()) == {"done": True}
 
 
-def test_draining_an_empty_queue_is_fine(tmp_path):
-    assert make(tmp_path).drain(lambda job: {"ok": True}) == 0
+def test_stale_temp_files_are_removed_and_recent_ones_are_kept(tmp_path, monkeypatch):
+    import os
+    import time
+
+    q = make(tmp_path)
+    q.enqueue("a.json", {"n": 1})
+    old = tmp_path / "pending" / ".b.json.abc.tmp"
+    recent = tmp_path / "pending" / ".c.json.def.tmp"
+    old.write_text("{")
+    recent.write_text("{")
+    past = time.time() - 7200
+    os.utime(old, (past, past))
+    assert [p.name for p in q.pending()] == ["a.json"]
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_a_failed_write_leaves_neither_a_job_nor_a_temp_file(tmp_path, monkeypatch):
+    q = make(tmp_path)
+
+    class Unserialisable:
+        pass
+
+    with pytest.raises(TypeError):
+        q.enqueue("a.json", {"bad": Unserialisable()})
+    assert names(tmp_path / "pending") == []

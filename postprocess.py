@@ -2,8 +2,10 @@
 """Durable downstream stage: AI-clean a transcript, then retain it in Hindsight.
 
 A pending job is written before work begins. Transcription remains successful if either external
-AI or Hindsight is unavailable; the pending job is retried on service startup and after each new
-transcript. The stage fails closed: an uncleaned transcript is never sent to Hindsight.
+AI or Hindsight is unavailable; the pending job is retried after each new transcript, every
+PA_RETRY_SECONDS while anything is pending (see ingest.py), and on service startup. The stage
+fails closed: an uncleaned transcript is never sent to Hindsight. A transcript with no speech,
+or with every segment removed as an ad, is accepted without being retained.
 """
 import argparse
 import datetime as dt
@@ -47,11 +49,29 @@ def queue(transcript_json):
     return path
 
 
+def _speech_remains(transcript):
+    """False when the Transcript has no Segments, or cleaning removed all of them."""
+    if not transcript.segments:
+        return False
+    try:
+        ads = json.loads(transcript.ads_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return len(transcript.segments) - int(ads.get("segments_removed", 0)) > 0
+
+
+def _skipped(job, name, reason):
+    log(f"skipped audio={name}: {reason}; not retained in Hindsight")
+    return {**job, "completed_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "skipped": reason}
+
+
 def process(job, *, ask_model=None, post=None):
     """Handle one pending job. Returns its Receipt, or None to keep it pending.
 
     `ask_model` and `post` default to the Hermes CLI and a real HTTP POST.
     Fails closed: if cleaning does not succeed, nothing is sent to Hindsight.
+    Empty transcripts are accepted without cleaning or retention.
     """
     name = job["audio_sha256"][:12]
     source = pathlib.Path(job["transcript_json"])
@@ -60,6 +80,8 @@ def process(job, *, ask_model=None, post=None):
         return None
     config = CleanerConfig.from_env()
     transcript = Transcript.load(source)
+    if not transcript.segments:
+        return _skipped(job, name, "no speech in the transcript")
 
     if not is_reusable(transcript, config):
         try:
@@ -68,6 +90,8 @@ def process(job, *, ask_model=None, post=None):
         except Exception as exc:
             log(f"AI cleaning failed; kept pending audio={name}: {exc}")
             return None
+    if not _speech_remains(transcript):
+        return _skipped(job, name, "every segment was removed as an ad")
 
     if not hindsight_save.retain(transcript.clean_path, transcript.json_path,
                                  post=post or hindsight_save.http_post):

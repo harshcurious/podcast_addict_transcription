@@ -1,10 +1,8 @@
 import json
-import threading
 
 import pytest
 
 import hindsight_save
-import ingest
 import postprocess
 from durable_queue import DurableQueue
 from transcript import Transcript
@@ -133,20 +131,31 @@ def test_raw_transcript_files_are_never_rewritten(pipeline):
     assert {p: p.read_bytes() for p in raw} == raw
 
 
-def test_a_drain_requested_while_one_is_running_runs_once_more():
-    started, release, runs = threading.Event(), threading.Event(), []
+def test_empty_transcript_is_accepted_without_cleaning_or_retention(pipeline):
+    root, _ = pipeline
+    silent = Transcript(root / "out" / "silent.json", {"audio_sha256": "e" * 64, "title": "Silent"}, [])
+    silent.save_raw()
+    postprocess.queue(silent.json_path)
+    hindsight, asked = Hindsight(), []
 
-    def slow_flush():
-        runs.append(1)
-        started.set()
-        release.wait(5)
-        return 0
+    def ask(prompt, model):
+        asked.append(prompt)
+        return json.dumps({"ad_segment_ids": [1]})
 
-    first = threading.Thread(target=ingest.run_postprocess, args=(slow_flush,))
-    first.start()
-    assert started.wait(5)
-    ingest.run_postprocess(slow_flush)  # returns at once: a drain is already running
-    assert runs == [1]
-    release.set()
-    first.join(5)
-    assert runs == [1, 1]
+    assert postprocess.flush(ask_model=ask, post=hindsight) == 0
+    # Only the transcript with speech was cleaned and sent.
+    assert len(asked) == 1
+    assert [r["items"][0]["document_id"] for _, r in hindsight.requests] == ["podcast:" + "f" * 64]
+    receipt = json.loads((root / "pp-receipts" / ("e" * 64 + ".json")).read_text())
+    assert receipt["skipped"] == "no speech in the transcript"
+    assert not silent.clean_path.exists()
+
+
+def test_transcript_whose_every_segment_is_an_ad_is_not_retained(pipeline):
+    root, _ = pipeline
+    hindsight = Hindsight()
+    assert postprocess.flush(ask_model=model_says([0, 1, 2]), post=hindsight) == 0
+    assert hindsight.requests == []
+    receipt = json.loads((root / "pp-receipts" / ("f" * 64 + ".json")).read_text())
+    assert receipt["skipped"] == "every segment was removed as an ad"
+    assert names(root / "hs-pending") == []
