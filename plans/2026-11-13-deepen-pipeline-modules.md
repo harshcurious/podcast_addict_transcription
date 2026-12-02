@@ -8,7 +8,7 @@
 
 ## Status
 
-Updated after every step. The table is the authority; the task checkboxes below were not all ticked as the work landed.
+Updated after every step. The table is the authority. Checkboxes below are ticked when done; where the work differs from the wording, the item has an *As built:* note, and an unticked item is not done.
 
 | Task | Status | Commits (branch `deepen-modules`) | Deviations from this plan |
 |---|---|---|---|
@@ -44,6 +44,7 @@ Updated after every step. The table is the authority; the task checkboxes below 
 - **2026-12-02:** Committed: intake and ingest (same-name rules, token redaction, wake-driven loops), with tests.
 - **2026-12-02:** Committed: ignore rules (`backup/`), `PA_RETRY_SECONDS` in the example config, README changes (uv commands, retry, same-name rule, redaction).
 - **2026-12-02:** Each commit tested in a clean worktree: dependencies and CI 55 passed; queue and cleaner 58 passed; intake and ingest 70 passed; README and ignore rules 70 passed.
+- **2026-12-02:** Checkboxes ticked to match the verified state: 37 done. Still unticked: worktree (Task 0), notify timeout of 30 s (Task 1), `save()` and `from_clean_path` (Task 2), the `build_payload` split (Task 5), and all of Task 6 and the SQLite follow-up.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 
 ## Constraints found in the codebase
@@ -75,13 +76,13 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Modify: `README.md` (Development checks section)
 
 **Work:**
-- [ ] `git -C ~/podcast-transcripts worktree add -b deepen-modules ~/podcast-transcripts-dev main`
-- [ ] In the worktree: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`. `requirements-dev.txt` contains `pytest>=8,<9` only (tests never import `faster_whisper` or `numpy`; `transcribe.py` imports them lazily).
-- [ ] `tests/conftest.py`: before any project import, set `PA_ROOT` and `PA_OUTDIR` to a session temp directory and clear `PA_TOKEN`; add the repo root to `sys.path` so tests use plain `import intake` instead of the `importlib` loader in `test_smoke.py`.
-- [ ] `GLOSSARY.md` with the terms this plan uses: Episode, Upload, Sidecar, Transcript (raw), Clean transcript, Ad manifest, Retention, Receipt.
+- [ ] `git -C ~/podcast-transcripts worktree add -b deepen-modules ~/podcast-transcripts-dev main` *Not done: built in this repo's branch instead of a separate worktree.*
+- [x] In the worktree: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`. `requirements-dev.txt` contains `pytest>=8,<9` only (tests never import `faster_whisper` or `numpy`; `transcribe.py` imports them lazily). *As built: dependencies are managed by uv (`pyproject.toml` dev group, `uv.lock`); there is no `requirements-dev.txt`.*
+- [x] `tests/conftest.py`: before any project import, set `PA_ROOT` and `PA_OUTDIR` to a session temp directory and clear `PA_TOKEN`; add the repo root to `sys.path` so tests use plain `import intake` instead of the `importlib` loader in `test_smoke.py`.
+- [x] `GLOSSARY.md` with the terms this plan uses: Episode, Upload, Sidecar, Transcript (raw), Clean transcript, Ad manifest, Retention, Receipt.
 - Done with uv instead (`pyproject.toml`, `uv.lock`); the requirements files were removed. CI runs `uv sync --locked`.
-- [ ] CI: keep the compile and secret-scan steps; add `pip install -r requirements-dev.txt` and `python -m pytest -q`. Extend the compile list as new modules appear.
-- [ ] README: replace the `py_compile`-only instructions with the pytest command.
+- [x] CI: keep the compile and secret-scan steps; add `pip install -r requirements-dev.txt` and `python -m pytest -q`. Extend the compile list as new modules appear. *As built: CI runs `uv sync --locked` and `uv run --locked pytest -q`.*
+- [x] README: replace the `py_compile`-only instructions with the pytest command.
 
 **Verification:**
 - Run: `cd ~/podcast-transcripts-dev && .venv/bin/python -m pytest -q`
@@ -97,17 +98,17 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Modify: `tests/test_smoke.py` (delete `test_safe_name_and_show_path`; its cases move to `test_intake.py`)
 
 **Work:**
-- [ ] `intake.py` holds `safe_name`, `show_from_name`, `show_from_path`, `AUDIO_EXT` and a class `Intake(root, *, keep_audio, require_completed)` that creates `inbox/`, `staged/`, `archive/` on construction and owns one `threading.Lock`.
-- [ ] `Intake.accept(payload, *, raw_name, show_hint, phone_path, fields) -> Accepted(status, name, show, sha256, existing)`. Does name sanitising, extension check (raises `UnsupportedAudio`), show inference, `.part` write, SHA-256, dedupe, sidecar write, ledger update. Status is `queued`, `staged_until_completion` or `duplicate`. `fields` is the dict of already-trimmed header values the sidecar records today.
-- [ ] `Intake.complete(name, *, completed_at, source) -> status`: the logic of `_complete_staged`, returning `queued_after_completion`, `already_queued`, `already_processed` or `not_found`.
-- [ ] `Intake.next_job() -> Job | None` (`name`, `audio_path`, `meta_path`, `meta`) and `Intake.finish(job, ok)`. Success archives or deletes the audio and removes the sidecar, as `worker()` does now. Failure renames to `.failed`, removes the sidecar, **and removes the digest from the ledger** (D1).
-- [ ] `ingest.py` gets `notify_failure(name, rc)`: runs `hermes send --to $PA_NOTIFY_TARGET -q <message>` with a 30 s timeout, never raises, and is passed to the worker as a function so tests supply a recorder. `config.env.example` gains `PA_NOTIFY_TARGET=telegram`.
-- [ ] `ingest.py` resolves `transcribe.py` / `postprocess.py` relative to its own file and the interpreter from `PA_PYTHON` (default `<code dir>/.venv/bin/python`), so the code can run against an isolated `PA_ROOT`.
-- [ ] `Intake.status() -> {"queue": [...], "staged": [...]}` for `/health`.
-- [ ] Ledger: same `seen.json` format. Every read-modify-write happens under the lock and is written with temp file + `os.replace`.
-- [ ] `ingest.py`: remove the import-time `os.makedirs` loop and path constants that `Intake` now owns. `main()` builds one `Intake` from env and passes it to `build_server(intake, token, max_bytes, port)`, which sets it on the handler class. `do_POST` shrinks to: auth, length checks, multipart parsing, one `intake.accept` call, map result to the existing status codes and JSON bodies. `worker()` loops on `intake.next_job()` and calls `intake.finish`. The in-memory counters (`received`, `transcribed`, `failed`, `last`, `busy`) stay in `ingest.py`.
-- [ ] `tests/test_intake.py` against `tmp_path`: accept then duplicate; unsupported extension; show inferred from path, then from name; staged mode then complete; complete for unknown name; `finish(ok=True)` with and without `keep_audio`; **`finish(ok=False)` then accepting the same bytes returns `queued`**; 20 threads accepting distinct payloads leave 20 ledger entries.
-- [ ] `tests/test_ingest_http.py`: start `build_server` on port 0 in a thread with a temp `Intake` and a no-op worker; assert `POST /ingest` → 202 `queued`, repeat → 200 `duplicate`, wrong token → 401, `GET /health` lists the queued name.
+- [x] `intake.py` holds `safe_name`, `show_from_name`, `show_from_path`, `AUDIO_EXT` and a class `Intake(root, *, keep_audio, require_completed)` that creates `inbox/`, `staged/`, `archive/` on construction and owns one `threading.Lock`.
+- [x] `Intake.accept(payload, *, raw_name, show_hint, phone_path, fields) -> Accepted(status, name, show, sha256, existing)`. Does name sanitising, extension check (raises `UnsupportedAudio`), show inference, `.part` write, SHA-256, dedupe, sidecar write, ledger update. Status is `queued`, `staged_until_completion` or `duplicate`. `fields` is the dict of already-trimmed header values the sidecar records today.
+- [x] `Intake.complete(name, *, completed_at, source) -> status`: the logic of `_complete_staged`, returning `queued_after_completion`, `already_queued`, `already_processed` or `not_found`.
+- [x] `Intake.next_job() -> Job | None` (`name`, `audio_path`, `meta_path`, `meta`) and `Intake.finish(job, ok)`. Success archives or deletes the audio and removes the sidecar, as `worker()` does now. Failure renames to `.failed`, removes the sidecar, **and removes the digest from the ledger** (D1).
+- [ ] `ingest.py` gets `notify_failure(name, rc)`: runs `hermes send --to $PA_NOTIFY_TARGET -q <message>` with a 30 s timeout, never raises, and is passed to the worker as a function so tests supply a recorder. `config.env.example` gains `PA_NOTIFY_TARGET=telegram`. *Not done: the timeout is 90 s, not 30 s (kept from the original code).*
+- [x] `ingest.py` resolves `transcribe.py` / `postprocess.py` relative to its own file and the interpreter from `PA_PYTHON` (default `<code dir>/.venv/bin/python`), so the code can run against an isolated `PA_ROOT`.
+- [x] `Intake.status() -> {"queue": [...], "staged": [...]}` for `/health`.
+- [x] Ledger: same `seen.json` format. Every read-modify-write happens under the lock and is written with temp file + `os.replace`.
+- [x] `ingest.py`: remove the import-time `os.makedirs` loop and path constants that `Intake` now owns. `main()` builds one `Intake` from env and passes it to `build_server(intake, token, max_bytes, port)`, which sets it on the handler class. `do_POST` shrinks to: auth, length checks, multipart parsing, one `intake.accept` call, map result to the existing status codes and JSON bodies. `worker()` loops on `intake.next_job()` and calls `intake.finish`. The in-memory counters (`received`, `transcribed`, `failed`, `last`, `busy`) stay in `ingest.py`.
+- [x] `tests/test_intake.py` against `tmp_path`: accept then duplicate; unsupported extension; show inferred from path, then from name; staged mode then complete; complete for unknown name; `finish(ok=True)` with and without `keep_audio`; **`finish(ok=False)` then accepting the same bytes returns `queued`**; 20 threads accepting distinct payloads leave 20 ledger entries.
+- [x] `tests/test_ingest_http.py`: start `build_server` on port 0 in a thread with a temp `Intake` and a no-op worker; assert `POST /ingest` → 202 `queued`, repeat → 200 `duplicate`, wrong token → 401, `GET /health` lists the queued name.
 
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q tests/test_intake.py tests/test_ingest_http.py`
@@ -124,14 +125,14 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Create: `tests/fixtures/raw.expected.md`, `tests/fixtures/clean.expected.md`
 
 **Work:**
-- [ ] Before touching any renderer, generate the two fixture files by calling the existing `transcribe.build_markdown` and `clean_transcript_ai.build_markdown` on one fixed segment list (long enough to produce three paragraphs, one over an hour). These are the byte-for-byte reference.
-- [ ] `transcript.py`: `Transcript(json_path, meta, segments)` with `load(json_path)`, `save()`, and properties `md_path`, `srt_path`, `clean_path`, `ads_path` (same derivation as today: replace the final `.json` suffix). `Transcript.from_clean_path(md_path)` for callers that hold the clean Markdown.
-- [ ] `render_markdown(segments, meta, *, heading_suffix="", front_matter_extra=(), show_duration=True, notes=())`, `render_srt(segments)`, `timestamp(seconds)`. One paragraphing rule (over 600 characters or over 75 seconds).
-- [ ] `transcribe.py`: delete `ts_md`, `build_markdown`, `build_srt`; write artifacts through `Transcript`.
-- [ ] `clean_transcript_ai.py`: delete `ts` and `build_markdown`; load with `Transcript.load`, write to `clean_path` / `ads_path`.
-- [ ] `postprocess.py`: replace the two `with_suffix` lines with `Transcript` properties.
-- [ ] `hindsight_save.py`: replace the `.clean.md` → `.ads.json` string replacement with `Transcript.from_clean_path(md).ads_path`. This also stops a raw `.md` being parsed as its own Ad manifest.
-- [ ] Tests: both fixtures match byte for byte; `save()` then `load()` round-trips; path properties for a name containing extra dots; `render_srt` for a segment crossing an hour.
+- [x] Before touching any renderer, generate the two fixture files by calling the existing `transcribe.build_markdown` and `clean_transcript_ai.build_markdown` on one fixed segment list (long enough to produce three paragraphs, one over an hour). These are the byte-for-byte reference.
+- [ ] `transcript.py`: `Transcript(json_path, meta, segments)` with `load(json_path)`, `save()`, and properties `md_path`, `srt_path`, `clean_path`, `ads_path` (same derivation as today: replace the final `.json` suffix). `Transcript.from_clean_path(md_path)` for callers that hold the clean Markdown. *Not done: `save_raw()` is used instead of `save()`, and `from_clean_path` does not exist.*
+- [x] `render_markdown(segments, meta, *, heading_suffix="", front_matter_extra=(), show_duration=True, notes=())`, `render_srt(segments)`, `timestamp(seconds)`. One paragraphing rule (over 600 characters or over 75 seconds).
+- [x] `transcribe.py`: delete `ts_md`, `build_markdown`, `build_srt`; write artifacts through `Transcript`.
+- [x] `clean_transcript_ai.py`: delete `ts` and `build_markdown`; load with `Transcript.load`, write to `clean_path` / `ads_path`.
+- [x] `postprocess.py`: replace the two `with_suffix` lines with `Transcript` properties.
+- [x] `hindsight_save.py`: replace the `.clean.md` → `.ads.json` string replacement with `Transcript.from_clean_path(md).ads_path`. This also stops a raw `.md` being parsed as its own Ad manifest. *As built: uses `json_path_for` and `is_clean_path` instead of `from_clean_path`; a raw `.md` is still never parsed as an Ad manifest.*
+- [x] Tests: both fixtures match byte for byte; `save()` then `load()` round-trips; path properties for a name containing extra dots; `render_srt` for a segment crossing an hour.
 
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q`
@@ -145,13 +146,13 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Modify: `tests/test_smoke.py` (delete `test_ad_cleaner_chunk_and_ranges`; delete the file if empty)
 
 **Work:**
-- [ ] `CleanerConfig` dataclass (`provider`, `model`, `fallback_models`, `timeout`, `max_core_chars`, `context_seconds`, `retries`, `hermes_path`) with `from_env()`. Module-level env constants are removed.
-- [ ] `clean(transcript, ask_model, config, *, sleep=time.sleep) -> CleanResult(kept, ad_ids, ranges, chunks, models_used)`. `ask_model(prompt, model) -> str` raises on failure. Chunking, prompt building, JSON extraction, core-ID validation, the retry × fallback loop and chunk merging all sit inside; `make_cores`, `build_prompt`, `parse_json_output`, `contiguous_ranges` become private.
-- [ ] `hermes_ask(config)` returns the production `ask_model`: temp prompt file, the current Hermes command line, timeout, cleanup.
-- [ ] `write_outputs(transcript, result, config, *, out=None, manifest=None)`: writes the Clean transcript and the Ad manifest. Manifest keys are unchanged. The `ai_cleaner` front-matter line becomes `provider/` followed by the comma-joined `models_used`.
-- [ ] `is_reusable(transcript, config) -> bool`: the rule now in `postprocess.py` lines 68–76 moves here; `postprocess.py` calls it and no longer reads `PA_CLEAN_PROVIDER` / `PA_CLEAN_MODEL`.
-- [ ] `main()` keeps its arguments (`json_transcript`, `--out`, `--manifest`) and its JSON line on stdout.
-- [ ] Tests with a scripted `ask_model` and `sleep=lambda s: None`: no ads; ads spanning two chunks merge into correct intervals (small `max_core_chars`); first model returns non-core IDs and the fallback answers, `models_used` records the fallback; response with no JSON object; every model fails → `clean` raises and no files exist; raw `.json` bytes unchanged after `write_outputs`; `is_reusable` false when the configured model changes or the source is newer.
+- [x] `CleanerConfig` dataclass (`provider`, `model`, `fallback_models`, `timeout`, `max_core_chars`, `context_seconds`, `retries`, `hermes_path`) with `from_env()`. Module-level env constants are removed.
+- [x] `clean(transcript, ask_model, config, *, sleep=time.sleep) -> CleanResult(kept, ad_ids, ranges, chunks, models_used)`. `ask_model(prompt, model) -> str` raises on failure. Chunking, prompt building, JSON extraction, core-ID validation, the retry × fallback loop and chunk merging all sit inside; `make_cores`, `build_prompt`, `parse_json_output`, `contiguous_ranges` become private.
+- [x] `hermes_ask(config)` returns the production `ask_model`: temp prompt file, the current Hermes command line, timeout, cleanup.
+- [x] `write_outputs(transcript, result, config, *, out=None, manifest=None)`: writes the Clean transcript and the Ad manifest. Manifest keys are unchanged. The `ai_cleaner` front-matter line becomes `provider/` followed by the comma-joined `models_used`.
+- [x] `is_reusable(transcript, config) -> bool`: the rule now in `postprocess.py` lines 68–76 moves here; `postprocess.py` calls it and no longer reads `PA_CLEAN_PROVIDER` / `PA_CLEAN_MODEL`.
+- [x] `main()` keeps its arguments (`json_transcript`, `--out`, `--manifest`) and its JSON line on stdout.
+- [x] Tests with a scripted `ask_model` and `sleep=lambda s: None`: no ads; ads spanning two chunks merge into correct intervals (small `max_core_chars`); first model returns non-core IDs and the fallback answers, `models_used` records the fallback; response with no JSON object; every model fails → `clean` raises and no files exist; raw `.json` bytes unchanged after `write_outputs`; `is_reusable` false when the configured model changes or the source is newer.
 
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q tests/test_ad_cleaning.py`
@@ -167,10 +168,10 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Create: `tests/test_durable_queue.py`
 
 **Work:**
-- [ ] `DurableQueue(pending_dir, receipts_dir, log)` with `enqueue(filename, envelope) -> Path` (temp file + `os.replace`; same filename overwrites) and `drain(handler) -> int`. `handler(envelope)` returns a receipt dict on success or `None` to leave the job pending; an exception is logged and treated as `None`, and the drain continues with the next file. On success the receipt is written atomically under the same filename and the pending file is removed. Returns the number still pending.
-- [ ] `postprocess.py`: `queue()` and `flush()` use a `DurableQueue` on `postprocess-pending/` and `postprocess-receipts/`; `process()` becomes the handler. Envelope and receipt contents unchanged. Fix the `flush complete` log line so it reports processed and pending counts correctly.
-- [ ] `hindsight_save.py`: `queue()` and `flush()` use a `DurableQueue` on `hindsight-pending/` and `hindsight-receipts/`; `submit()` becomes the handler. Filenames (`sha256(document_id)[:24].json`), envelope and receipt contents unchanged.
-- [ ] Tests: enqueue leaves no `.tmp`; success moves pending → receipt; `None` keeps pending and returns 1; a raising handler keeps its job and later jobs still run; re-enqueue under one filename leaves one job; a pending file written before the queue object existed is drained (restart case).
+- [x] `DurableQueue(pending_dir, receipts_dir, log)` with `enqueue(filename, envelope) -> Path` (temp file + `os.replace`; same filename overwrites) and `drain(handler) -> int`. `handler(envelope)` returns a receipt dict on success or `None` to leave the job pending; an exception is logged and treated as `None`, and the drain continues with the next file. On success the receipt is written atomically under the same filename and the pending file is removed. Returns the number still pending.
+- [x] `postprocess.py`: `queue()` and `flush()` use a `DurableQueue` on `postprocess-pending/` and `postprocess-receipts/`; `process()` becomes the handler. Envelope and receipt contents unchanged. Fix the `flush complete` log line so it reports processed and pending counts correctly.
+- [x] `hindsight_save.py`: `queue()` and `flush()` use a `DurableQueue` on `hindsight-pending/` and `hindsight-receipts/`; `submit()` becomes the handler. Filenames (`sha256(document_id)[:24].json`), envelope and receipt contents unchanged.
+- [x] Tests: enqueue leaves no `.tmp`; success moves pending → receipt; `None` keeps pending and returns 1; a raising handler keeps its job and later jobs still run; re-enqueue under one filename leaves one job; a pending file written before the queue object existed is drained (restart case).
 
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q`
@@ -184,11 +185,11 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 - Modify: `README.md` (architecture diagram and manual commands, only where behaviour changed)
 
 **Work:**
-- [ ] `hindsight_save.py`: split `load_transcript` into `build_payload(transcript, clean_text) -> (payload, document_id, operation_id, content_sha)` (pure) and `submit(envelope, post=http_post)`, where `http_post(url, body, timeout) -> (status, text)` is the only place `urllib` is used. Add `retain(transcript, post=http_post) -> bool` that enqueues and drains. CLI unchanged.
-- [ ] `postprocess.py`: `process()` calls `is_reusable`, `clean(..., hermes_ask(config), config)`, `write_outputs` and `retain` directly; `run_logged` and both subprocess calls are deleted. `process(envelope, *, ask_model=None, post=None)` accepts the two functions so tests can supply them.
-- [ ] `transcribe.py`: new flag `--enqueue-postprocess`. When set, after the three artifacts are written it calls `postprocess.queue(base + ".json")`. It no longer writes `transcript_json` back into the sidecar.
-- [ ] `ingest.py`: the worker passes `--enqueue-postprocess`, drops the sidecar re-read, and after each successful transcription starts `run_postprocess()` in flush mode. `run_postprocess` loses its argument.
-- [ ] Tests for `postprocess.process` with scripted `ask_model` and `post`: happy path writes one postprocess receipt and one Hindsight receipt; **cleaner raises → `post` is never called and the job stays pending**; Hindsight returns 500 → job stays pending, clean files exist, a second drain reuses them without calling `ask_model`; missing transcript file keeps the job pending.
+- [ ] `hindsight_save.py`: split `load_transcript` into `build_payload(transcript, clean_text) -> (payload, document_id, operation_id, content_sha)` (pure) and `submit(envelope, post=http_post)`, where `http_post(url, body, timeout) -> (status, text)` is the only place `urllib` is used. Add `retain(transcript, post=http_post) -> bool` that enqueues and drains. CLI unchanged. *Not done: `load_transcript` was kept and `build_payload` was not split out. `submit` and `retain` exist.*
+- [x] `postprocess.py`: `process()` calls `is_reusable`, `clean(..., hermes_ask(config), config)`, `write_outputs` and `retain` directly; `run_logged` and both subprocess calls are deleted. `process(envelope, *, ask_model=None, post=None)` accepts the two functions so tests can supply them.
+- [x] `transcribe.py`: new flag `--enqueue-postprocess`. When set, after the three artifacts are written it calls `postprocess.queue(base + ".json")`. It no longer writes `transcript_json` back into the sidecar.
+- [x] `ingest.py`: the worker passes `--enqueue-postprocess`, drops the sidecar re-read, and after each successful transcription starts `run_postprocess()` in flush mode. `run_postprocess` loses its argument. *As built: the worker wakes the postprocess thread through an event instead of calling `run_postprocess()` directly.*
+- [x] Tests for `postprocess.process` with scripted `ask_model` and `post`: happy path writes one postprocess receipt and one Hindsight receipt; **cleaner raises → `post` is never called and the job stays pending**; Hindsight returns 500 → job stays pending, clean files exist, a second drain reuses them without calling `ask_model`; missing transcript file keeps the job pending.
 
 **Verification:**
 - Run: `.venv/bin/python -m pytest -q`
