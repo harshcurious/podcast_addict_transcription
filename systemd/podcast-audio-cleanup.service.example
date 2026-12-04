@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly verified podcast audio cleanup
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/podcast-transcripts
+# Same PA_ROOT, PA_HINDSIGHT_URL and PA_HINDSIGHT_BANK as the pipeline that wrote the Receipts.
+EnvironmentFile=%h/podcast-transcripts/config.env
+ExecStart=%h/podcast-transcripts/.venv/bin/python %h/podcast-transcripts/audio_cleanup.py --delete
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

@@ -24,6 +24,8 @@ postprocess.py: drains the durable queue after each transcript and periodically,
         │        .clean.md + .ads.json audit manifest
         ▼
    hindsight_save.py: local Hindsight, bank podcast-addict
+
+audio_cleanup.py (weekly timer): deletes archived audio once its Episode is verified in Hindsight
 ```
 
 Supporting modules: `transcript.py` owns the transcript files and their rendering, `durable_queue.py` the pending/receipt retry queues. `GLOSSARY.md` defines the terms used in the code.
@@ -63,6 +65,15 @@ mkdir -p ~/.config/systemd/user
 cp systemd/pa-ingest.service.example ~/.config/systemd/user/pa-ingest.service
 systemctl --user daemon-reload
 systemctl --user enable --now pa-ingest
+```
+
+Optional weekly cleanup of archived audio (see "Archived audio cleanup" below):
+
+```bash
+cp systemd/podcast-audio-cleanup.service.example ~/.config/systemd/user/podcast-audio-cleanup.service
+cp systemd/podcast-audio-cleanup.timer.example ~/.config/systemd/user/podcast-audio-cleanup.timer
+systemctl --user daemon-reload
+systemctl --user enable --now podcast-audio-cleanup.timer
 ```
 
 `EnvironmentFile` must contain an absolute `PA_ROOT` and `PA_OUTDIR`. Enable user-service linger if the service must run without an interactive login:
@@ -139,6 +150,17 @@ logs/                   operational logs
 *-receipts/             accepted-operation receipts
 seen.json               SHA-256 dedupe state (a failed episode is removed from it)
 ```
+
+## Archived audio cleanup
+
+With `PA_KEEP_AUDIO=1`, `archive/` keeps every source file. `audio_cleanup.py --delete` removes an archived file only when it is at least a week old and its Episode is fully verified: postprocess and Hindsight Receipts present and consistent, transcript files present and non-empty, the Hindsight operation completed with no extraction errors, and the stored document identical to the Clean transcript. Anything else is skipped and logged with a reason in `logs/audio-cleanup.jsonl`; an Episode accepted without retention (no speech, or all ads) keeps its audio. Without `--delete` it only reports.
+
+```bash
+uv run python audio_cleanup.py                # report what would be deleted
+uv run python audio_cleanup.py --ignore-age   # also check Episodes under a week old; never deletes
+```
+
+The cleanup holds `logs/audio-cleanup.lock` while it runs, and the worker waits for it before archiving, so a file is never replaced between being verified and being deleted.
 
 Raw `.md`, `.srt`, and `.json` files are never rewritten by the ad cleaner. The `.ads.json` file records selected segment IDs, intervals, model use, and reasons. If AI cleaning fails, the transcript remains pending and is not retained uncleaned in Hindsight. A transcript with no speech, or with every segment removed as an ad, is accepted without being retained.
 

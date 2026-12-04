@@ -286,6 +286,14 @@ Notes for the deploy:
 - Removing the `?token=` query-parameter auth path.
 - Linting with ruff in CI.
 
+## Post-deploy follow-ups (2026-12-04)
+
+Found after the deploy of Tasks 1–6; the owner asked for all three to be fixed.
+
+- [x] **The archive cleanup was never checked against Receipts written by the new code.** `audio_cleanup.py` (weekly timer, deletes archived audio after verifying the Episode in Hindsight) lived untracked on the Pi, with its own copies of the root, bank, Hindsight URL, document prefix and Receipt naming. *Done: it is now in the repo and takes all five from `hindsight_save` (`PROVENANCE` is now a constant there); defaults are unchanged, and the live `config.env` has the same URL and bank. A test cleans, retains and archives one Episode with the real pipeline code (model and Hindsight faked), then runs the cleanup with `--delete` over it and expects the audio deleted; renaming one Receipt field makes it fail. A skipped Episode (no speech or all ads) now keeps its audio with the reason "not retained". New `--ignore-age` (dry run only) checks Episodes under a week old, so a real Episode can be verified right after it is retained. Unit examples added under `systemd/`; README section "Archived audio cleanup".*
+- [x] **The cleanup's own test called the removed `ingest.worker`.** *Done: `tests/test_audio_cleanup.py` is in the repo. The worker test is replaced by one that runs the cleanup and `Intake.finish` together and checks that archiving waits for the cleanup's lock. Also: it no longer needs `TMPDIR` set (CI does not set it).*
+- [ ] **Episodes that failed under the old code still answer `duplicate`.** The old code kept a failed Episode's digest in `seen.json`; 4 such `.failed` files are in the live `inbox/`.
+
 ## Follow-up: keep Episode state in SQLite
 
 **Status:** not started. Deliberately after the deploy: it changes the on-disk format that this plan kept fixed.
