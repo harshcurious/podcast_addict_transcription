@@ -252,3 +252,41 @@ def test_a_failure_does_not_wait_for_the_cleanup_lock(tmp_path):
         fcntl.flock(lock, fcntl.LOCK_EX)
         intake.finish(intake.next_job(), ok=False)  # returns without the lock
     assert (tmp_path / "inbox" / "ep.mp3.failed").exists()
+
+
+def _fail_the_old_way(intake, payload, name):
+    """What the old code left behind: the audio as .failed, its digest still in the Ledger."""
+    intake.accept(payload, raw_name=name)
+    job = intake.next_job()
+    os.replace(job.audio_path, job.audio_path + ".failed")
+    os.unlink(job.meta_path)
+    intake._running.discard(job.name)
+
+
+def test_old_failures_are_released_so_they_can_be_uploaded_again(tmp_path):
+    intake = Intake(tmp_path)
+    _fail_the_old_way(intake, b"long episode", "ep.mp3")
+    kept = intake.accept(b"other", raw_name="other.mp3")
+    assert intake.accept(b"long episode", raw_name="ep.mp3").status == "duplicate"
+
+    assert intake.release_old_failures() == ["ep.mp3"]
+    assert list(ledger(tmp_path)) == [kept.sha256]
+    assert intake.accept(b"long episode", raw_name="ep.mp3").status == "queued"
+    assert intake.release_old_failures() == []  # nothing left to do on the next start
+
+
+def test_an_old_failure_keeps_its_entry_when_a_good_copy_exists(tmp_path):
+    intake = Intake(tmp_path)
+    _fail_the_old_way(intake, b"episode", "ep.mp3")
+    (tmp_path / "archive" / "ep.mp3").write_bytes(b"episode")  # later re-uploaded and done
+    assert intake.release_old_failures() == []
+    assert intake.accept(b"episode", raw_name="ep.mp3").status == "duplicate"
+
+
+def test_releasing_ignores_failures_the_ledger_no_longer_holds(tmp_path):
+    intake = Intake(tmp_path)
+    intake.accept(b"bad", raw_name="ep.mp3")
+    intake.finish(intake.next_job(), ok=False)  # the new code releases at once
+    before = (tmp_path / "seen.json").read_text()
+    assert intake.release_old_failures() == []
+    assert (tmp_path / "seen.json").read_text() == before

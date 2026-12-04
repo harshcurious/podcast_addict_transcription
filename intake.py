@@ -280,6 +280,39 @@ class Intake:
             if seen.pop(digest, None) is not None:
                 _write_json(self._ledger, seen, indent=1)
 
+    def release_old_failures(self):
+        """Release Ledger entries still held by `.failed` Episodes. Returns their names.
+
+        Older code kept a failed Episode's digest in the Ledger, so uploading it again
+        answered `duplicate`; finish() now releases it when the Episode fails. This applies
+        the same rule to failures left behind by the old code. An entry is kept when an
+        identical copy of the Episode is queued, staged or archived: it belongs to that copy.
+        Only files whose name is still in the Ledger are hashed, so this is cheap once done.
+        """
+        with self._lock:
+            seen = _read_json(self._ledger)
+            held = {entry.get("name") for entry in seen.values() if isinstance(entry, dict)}
+            released = []
+            for entry in sorted(os.listdir(self._inbox)):
+                name = entry[:-len(".failed")]
+                if not entry.endswith(".failed") or name not in held:
+                    continue
+                digest = _sha256_file(os.path.join(self._inbox, entry))
+                if digest not in seen or self._has_good_copy(name, digest):
+                    continue
+                del seen[digest]
+                released.append(name)
+            if released:
+                _write_json(self._ledger, seen, indent=1)
+            return released
+
+    def _has_good_copy(self, name, digest):
+        for directory in (self._inbox, self._staged, self._archive):
+            path = os.path.join(directory, name)
+            if os.path.isfile(path) and _sha256_file(path) == digest:
+                return True
+        return False
+
     @contextlib.contextmanager
     def _archive_lock(self, archiving):
         """Wait for the archive cleanup before writing into archive/.

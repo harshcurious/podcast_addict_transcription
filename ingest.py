@@ -350,6 +350,10 @@ def main():
         log(f"WARNING: venv python missing at {PYTHON}; run setup first")
     os.makedirs(OUT, exist_ok=True)
     intake = Intake(ROOT, keep_audio=KEEP_AUDIO, require_completed=REQUIRE_COMPLETED)
+    released = intake.release_old_failures()
+    if released:
+        log(f"released {len(released)} failed Episode(s) from the dedupe ledger, so they can "
+            f"be uploaded again: {', '.join(released)}")
 
     log(f"pa-ingest listening on 0.0.0.0:{PORT}  root={ROOT}  out={OUT}  "
         f"auth={'on' if TOKEN else 'off'}  keep_audio={KEEP_AUDIO}  "

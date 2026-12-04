@@ -148,7 +148,8 @@ out/<show>/             raw .md/.srt/.json plus .clean.md/.ads.json
 logs/                   operational logs
 *-pending/              durable downstream retry queues
 *-receipts/             accepted-operation receipts
-seen.json               SHA-256 dedupe state (a failed episode is removed from it)
+seen.json               SHA-256 dedupe state (a failed episode is removed from it; at startup,
+                        so are .failed episodes left by older versions)
 ```
 
 ## Archived audio cleanup
