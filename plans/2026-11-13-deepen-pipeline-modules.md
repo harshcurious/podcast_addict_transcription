@@ -18,9 +18,9 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 3 Ad classifier seam | Done | 2d1db45 | None found. |
 | 4 Durable queue | Done | 5549648 | None found: no `os.replace` left in `postprocess.py` or `hindsight_save.py`. |
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
-| 6 End-to-end check | Not started | — | — |
+| 6 End-to-end check | Done on the Pi (2026-12-04) | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Covers this branch only: `origin/deepen-modules` has `146b8ce`, which is not merged here (see Deploy). |
 | 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
-| Deploy | Not started | — | Waits for Task 6 and an idle live queue. |
+| Deploy | Not started | — | Waits for Task 7, an idle live queue, and merging `origin/deepen-modules` (`146b8ce`), which diverged from this branch. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
 
 **Post-review fixes (2026-12-02), all made:**
@@ -51,6 +51,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Bug found by the trial merge of the backfill branch: the receipt rule from the queue commit dropped new work under a name that had been accepted before (the backfill's `--force` redo, and a re-cleaned revision on the Pi). `DurableQueue.enqueue` now removes the old receipt first. Test added; 71 pass.
 - **2026-12-02:** Answer on the backfill merge: not yet safe. One CI conflict (keep ours), 13 uncommitted backfill changes (including the Task 7 lookups) that a merge would leave out, and the backfill tests have only run on macOS. Merged tree passes 139 tests. The merge has not been made.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
+- **2026-12-04:** Task 6 done on the Pi through herdr, from a bundle clone of this branch (not pushed): 71 tests pass on aarch64; the clip went through transcription, cleaning and pending retention; duplicate, corrupt and re-POST, redaction and reuse on retry all checked; live service untouched. Found that `origin/deepen-modules` (`146b8ce`) diverged from this branch; merge deferred at the owner's request.
 
 ## Constraints found in the codebase
 
@@ -208,13 +209,14 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 ## Task 6: End-to-end check with a small audio file
 
 **Work:**
-- [ ] Cut a 30-second clip from an archived Episode with ffmpeg into the scratchpad.
-- [ ] Start the worktree's `ingest.py` with `PA_ROOT=<temp dir>`, `PA_PORT=8799`, `PA_PYTHON=~/podcast-transcripts/.venv/bin/python`, `PA_NOTIFY_TARGET=` (empty) and `PA_HINDSIGHT_URL=http://127.0.0.1:9` so nothing reaches the real Hindsight bank.
-- [ ] POST the clip; wait for the raw Transcript, the Clean transcript and the Ad manifest; confirm the retention job is left pending (Hindsight unreachable) and a second POST returns `duplicate`.
-- [ ] POST a corrupt `.mp3`; confirm `.failed`, the digest released, and a re-POST returns `queued`.
+- [x] Cut a 30-second clip from an archived Episode with ffmpeg into the scratchpad. *As built: `/tmp/pa-e2e/clip.mp3` on the Pi, 300 s into an archived science Episode, plus a 60 kB random `corrupt.mp3`.*
+- [x] Start the worktree's `ingest.py` with `PA_ROOT=<temp dir>`, `PA_PORT=8799`, `PA_PYTHON=~/podcast-transcripts/.venv/bin/python`, `PA_NOTIFY_TARGET=` (empty) and `PA_HINDSIGHT_URL=http://127.0.0.1:9` so nothing reaches the real Hindsight bank. *As built: started from `~/pa-test` in herdr terminal `hermes_pi/pa-e2e`; the live `config.env` was sourced for model and cleaner settings, then `PA_ROOT`, `PA_OUTDIR`, `PA_PORT`, `PA_TOKEN`, `PA_PYTHON`, `PA_NOTIFY_TARGET`, `PA_HINDSIGHT_URL` and `PA_RETRY_SECONDS=30` were overridden. On the Pi, `uv sync --locked` worked and 71 tests pass.*
+- [x] POST the clip; wait for the raw Transcript, the Clean transcript and the Ad manifest; confirm the retention job is left pending (Hindsight unreachable) and a second POST returns `duplicate`. *Result: `base.en` transcribed it in 18 s (1.6× real time, under live load). Clean transcript and Ad manifest written by `opencode-go/deepseek-v4.1-flash-free` (0 ads). Retention pending with connection refused; the postprocess job stayed pending and was retried every 30 s, and the model was called once across three passes (clean files reused). Second POST: `duplicate`.*
+- [x] POST a corrupt `.mp3`; confirm `.failed`, the digest released, and a re-POST returns `queued`. *Result: `e2e_bad.mp3.failed`, digest gone from `seen.json`, re-POST `queued`. Also checked: `GET /health?token=…` is logged as `token=REDACTED`, and the token appears in no log file.*
 
 **Verification:**
 - Expected: the artifacts above exist under the temp root and nothing under `~/podcast-transcripts` changed except through the live service itself.
+- Result: as expected. Live `seen.json` checksum, `out/` count (32) and `git status` were the same before and after.
 
 ## Task 7: Use an online transcript before transcribing (candidate 6)
 
@@ -246,6 +248,7 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
   - 13 changes in the backfill worktree are not committed, including `third_party_transcripts.py`, `youtube_captions.py` and their tests. A merge would leave them out, and Task 7 needs them. The owner decides whether to commit them first.
   - The backfill tests have only run on macOS. CI runs on Ubuntu, so check them there after the merge.
 - Confirm that Tasker sends the feed and episode URLs.
+- Merge `origin/deepen-modules`. It has `146b8ce` ("Address review findings before deploy", 2026-11-13), which this branch does not, and it conflicts in `clean_transcript_ai.py`, `ingest.py`, `intake.py` and `tests/test_ingest_http.py`. Resolution to use: keep this branch's two-file atomic `write_outputs` and wake-driven loops; take its `finish` order (move audio before removing the Sidecar; hash the audio when the digest is missing) and its rule that a job whose outcome cannot be recorded stops the worker and notifies instead of looping. Its worker-race test is covered by `test_ingest_loops.py`. Not merged: the owner asked to test first (2026-12-04).
 
 **Verification:**
 - Run: `uv run --locked pytest -q`. Expected: all pass, no network.
