@@ -20,7 +20,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
 | 6 End-to-end check | Done on the Pi (2026-12-04), rerun on the merged code | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Rerun after merging `146b8ce`: same results. |
 | 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
-| Deploy | In progress (2026-12-04) | — | Tasks 1–6 go first, at the owner's request; Task 7 will be a second deploy. The live `ingest.py` edit is ported into `Intake.finish`. |
+| Deploy | Done for Tasks 1–6 (2026-12-04) | 1f40610 | Ahead of Task 7 at the owner's request; Task 7 will be a second deploy. Live venv left as it was (it has `sherpa-onnx`, which `uv sync` would remove); the new code was tested against it first. The live `ingest.py` edit is in `git stash` on the Pi. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
 
 **Post-review fixes (2026-12-02), all made:**
@@ -55,6 +55,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-04:** Merged `origin/deepen-modules` (`146b8ce`) at the owner's request. Four files conflicted (`clean_transcript_ai.py`, `ingest.py`, `intake.py`, `tests/test_ingest_http.py`), resolved as recorded under Task 7, Open before deploy. Added a test that a failing pass does not end `run_forever` (fails without the guard). 73 pass. Task 6 rerun on the merged code follows.
 - **2026-12-04:** Task 6 rerun on the Pi on the merged code (73 tests pass on aarch64): clip transcribed in 17.8 s, cleaned with one model call across five passes, retention pending; `index.jsonl` written after queueing; duplicate, corrupt `.failed` with digest released, re-POST `queued`, `token=REDACTED` with no token in any log, no STUCK or ERROR lines. Live `seen.json`, `out/`, `inbox/`, `staged/` and `git status` unchanged.
 - **2026-12-04:** Owner asked to push and deploy now, ahead of Task 7. Ported the live checkout's archive-cleanup lock into `Intake.finish` (taken before the intake lock, so uploads are not blocked; two tests, one fails without the lock). 75 pass.
+- **2026-12-04:** Pushed `deepen-modules`. Deployed on the Pi: idle check, stop, `git stash` of the live `ingest.py` edit, `merge --ff-only` 0526e12 → 1f40610, start. `/health` ok with an empty queue; the 4 old `.failed` files are now listed under `failed_files` (their digests are still in `seen.json`, so re-uploads answer `duplicate` until removed by hand). Before the deploy, the isolated test passed with the live venv as `PA_PYTHON`. `audio_cleanup.py` dry run on the new code: 10 archived files, all skipped as recent (under 7 days), so its verification path is not yet exercised on new receipts. Rollback: stop, `git reset --hard 0526e12`, `git stash pop`, start (previous HEAD saved in `~/pa-deploy-rollback.txt`).
 
 ## Constraints found in the codebase
 
