@@ -345,21 +345,32 @@ def drain_jobs(intake, *, transcribe=run_transcribe, notify=notify_failure,
         state["busy"] = False
 
 
+def work_loop(intake, wake=work_wake, stop=None, drain=None):
+    """The transcription thread. It first releases Episodes that failed under older code
+    from the Ledger: that hashes their audio, so it runs here and not before the server
+    starts listening, and an error is logged instead of stopping the thread or the service.
+    """
+    try:
+        released = intake.release_old_failures()
+        if released:
+            log(f"released {len(released)} failed Episode(s) from the dedupe ledger, so they "
+                f"can be uploaded again: {', '.join(released)}")
+    except Exception as exc:
+        log(f"ERROR could not release old failures: {exc!r}")
+    drain = drain or (lambda: drain_jobs(intake))
+    run_forever(drain, wake, stop=stop)
+
+
 def main():
     if not os.path.exists(PYTHON):
         log(f"WARNING: venv python missing at {PYTHON}; run setup first")
     os.makedirs(OUT, exist_ok=True)
     intake = Intake(ROOT, keep_audio=KEEP_AUDIO, require_completed=REQUIRE_COMPLETED)
-    released = intake.release_old_failures()
-    if released:
-        log(f"released {len(released)} failed Episode(s) from the dedupe ledger, so they can "
-            f"be uploaded again: {', '.join(released)}")
 
     log(f"pa-ingest listening on 0.0.0.0:{PORT}  root={ROOT}  out={OUT}  "
         f"auth={'on' if TOKEN else 'off'}  keep_audio={KEEP_AUDIO}  "
         f"retry={RETRY_SECONDS}s")
-    threading.Thread(target=run_forever, args=(lambda: drain_jobs(intake), work_wake),
-                     daemon=True).start()
+    threading.Thread(target=work_loop, args=(intake,), daemon=True).start()
     threading.Thread(target=run_forever, args=(postprocess_pass, postprocess_wake, RETRY_SECONDS),
                      daemon=True).start()
     work_wake.set()  # Episodes left in the queue by a previous run

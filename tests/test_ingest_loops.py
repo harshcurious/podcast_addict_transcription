@@ -108,3 +108,44 @@ def test_a_step_that_raises_does_not_end_the_loop(tmp_path, monkeypatch):
     assert not thread.is_alive()
     assert len(calls) == 2
     assert "boom" in (tmp_path / "ingest.log").read_text()
+
+
+class FakeIntake:
+    def __init__(self, release):
+        self.release = release
+
+    def release_old_failures(self):
+        return self.release()
+
+
+def _run_work_loop(tmp_path, monkeypatch, release):
+    monkeypatch.setattr(ingest, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(ingest, "LOG_FILE", str(tmp_path / "ingest.log"))
+    wake, stop, passes = threading.Event(), threading.Event(), []
+
+    def drain():
+        passes.append(1)
+        stop.set()
+
+    thread = threading.Thread(target=ingest.work_loop,
+                              args=(FakeIntake(release), wake, stop, drain))
+    thread.start()
+    wake.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    return passes, (tmp_path / "ingest.log").read_text()
+
+
+def test_work_loop_releases_old_failures_then_drains(tmp_path, monkeypatch):
+    passes, text = _run_work_loop(tmp_path, monkeypatch, lambda: ["ep.mp3"])
+    assert passes == [1]
+    assert "released 1 failed Episode(s)" in text and "ep.mp3" in text
+
+
+def test_work_loop_keeps_going_when_releasing_fails(tmp_path, monkeypatch):
+    def broken():
+        raise OSError("unreadable")
+
+    passes, text = _run_work_loop(tmp_path, monkeypatch, broken)
+    assert passes == [1]
+    assert "could not release old failures" in text
