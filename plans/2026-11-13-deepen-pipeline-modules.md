@@ -20,7 +20,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
 | 6 End-to-end check | Done on the Pi (2026-12-04) | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Covers this branch only: `origin/deepen-modules` has `146b8ce`, which is not merged here (see Deploy). |
 | 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
-| Deploy | Not started | — | Waits for Task 7, an idle live queue, and merging `origin/deepen-modules` (`146b8ce`), which diverged from this branch. |
+| Deploy | Not started | — | Waits for Task 7, an idle live queue, and the live checkout's uncommitted `ingest.py` edit (see Task 7, Open before deploy). `origin/deepen-modules` is merged. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
 
 **Post-review fixes (2026-12-02), all made:**
@@ -52,6 +52,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Answer on the backfill merge: not yet safe. One CI conflict (keep ours), 13 uncommitted backfill changes (including the Task 7 lookups) that a merge would leave out, and the backfill tests have only run on macOS. Merged tree passes 139 tests. The merge has not been made.
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 - **2026-12-04:** Task 6 done on the Pi through herdr, from a bundle clone of this branch (not pushed): 71 tests pass on aarch64; the clip went through transcription, cleaning and pending retention; duplicate, corrupt and re-POST, redaction and reuse on retry all checked; live service untouched. Found that `origin/deepen-modules` (`146b8ce`) diverged from this branch; merge deferred at the owner's request.
+- **2026-12-04:** Merged `origin/deepen-modules` (`146b8ce`) at the owner's request. Four files conflicted (`clean_transcript_ai.py`, `ingest.py`, `intake.py`, `tests/test_ingest_http.py`), resolved as recorded under Task 7, Open before deploy. Added a test that a failing pass does not end `run_forever` (fails without the guard). 73 pass. Task 6 rerun on the merged code follows.
 
 ## Constraints found in the codebase
 
@@ -248,7 +249,8 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
   - 13 changes in the backfill worktree are not committed, including `third_party_transcripts.py`, `youtube_captions.py` and their tests. A merge would leave them out, and Task 7 needs them. The owner decides whether to commit them first.
   - The backfill tests have only run on macOS. CI runs on Ubuntu, so check them there after the merge.
 - Confirm that Tasker sends the feed and episode URLs.
-- Merge `origin/deepen-modules`. It has `146b8ce` ("Address review findings before deploy", 2026-11-13), which this branch does not, and it conflicts in `clean_transcript_ai.py`, `ingest.py`, `intake.py` and `tests/test_ingest_http.py`. Resolution to use: keep this branch's two-file atomic `write_outputs` and wake-driven loops; take its `finish` order (move audio before removing the Sidecar; hash the audio when the digest is missing) and its rule that a job whose outcome cannot be recorded stops the worker and notifies instead of looping. Its worker-race test is covered by `test_ingest_loops.py`. Not merged: the owner asked to test first (2026-12-04).
+- [x] Merge `origin/deepen-modules` (`146b8ce`, "Address review findings before deploy"). *Done 2026-12-04. Kept from it: the worker stops and notifies when an outcome cannot be recorded (now in `drain_jobs`), `finish` moves the audio before removing the Sidecar and hashes the audio when the digest is missing, `transcribe.py` imports `postprocess` before decoding and queues before writing the index row, and the stop-merge-start deploy steps. Superseded by this branch: its single-file `_write_atomic` (this branch replaces both files only after both are written) and its `worker_lock` / `postprocess_again` race fixes (the wake-driven loops cover both; see `test_ingest_loops.py`). Added while resolving: `run_forever` logs an exception from a pass and keeps waiting, so neither thread can die silently. 73 tests pass.*
+- The live checkout has an uncommitted edit to `ingest.py` (an `fcntl` lock around the archive move in `worker()`, used by the untracked `audio_cleanup.py`). `worker()` no longer exists, and `merge --ff-only` refuses to run over a modified file. Before the deploy, move that lock into `Intake.finish` on this branch and commit `audio_cleanup.py` with it, or set the edit aside.
 
 **Verification:**
 - Run: `uv run --locked pytest -q`. Expected: all pass, no network.
@@ -258,14 +260,22 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
 
 Not run until `/health` on the live service shows `"busy": false` and an empty queue.
 
+Stop the service **before** merging. The old `ingest.py` and the new `transcribe.py` do not work together: an Episode transcribed in the window between merge and restart would never be cleaned or retained. The same applies in reverse to a rollback.
+
 ```bash
+systemctl --user stop pa-ingest
 git -C ~/podcast-transcripts merge --ff-only deepen-modules
-systemctl --user restart pa-ingest
+systemctl --user start pa-ingest
 TOKEN="$(grep -oP 'PA_TOKEN=\K.*' ~/podcast-transcripts/config.env)"
 curl -s -H "X-PA-Token:$TOKEN" http://127.0.0.1:8787/health
 ```
 
-Expected: `"ok": true`, the same queue as before the restart, and `logs/ingest.log` shows `transcribing ...` within a few seconds. Rollback: `git -C ~/podcast-transcripts reset --hard <previous main>` then restart; no data format changed, so nothing else needs undoing.
+Expected: `"ok": true` and `logs/ingest.log` shows the startup line. Rollback: stop, `git -C ~/podcast-transcripts reset --hard <previous main>`, start; no data format changed, so nothing else needs undoing.
+
+Notes for the deploy:
+- Episodes that failed under the old code (`inbox/*.failed`) keep their digest in `seen.json` and still answer `duplicate`. Remove their entries by hand if they should be retried. `/health` lists them under `failed_files`, no longer under `queue`.
+- `hindsight_save.py X.clean.md` without `--json` now finds `X.json` and so uses the audio digest as the document id; before, it found no metadata and used a content hash.
+- With `PA_REQUIRE_COMPLETED=1`, a re-uploaded Episode is staged again and waits for `/complete`; the failure message does not mention that.
 
 ## Out of scope
 

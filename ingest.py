@@ -258,7 +258,11 @@ def run_forever(step, wake, interval=None, stop=None):
         wake.clear()
         if stop.is_set():
             return
-        step()
+        try:
+            step()
+        except Exception as exc:
+            # A thread that dies here would leave its queue unserved until a restart.
+            log(f"ERROR {getattr(step, '__name__', 'step')} failed: {exc!r}; waiting for the next wake")
 
 
 def postprocess_pass(flush=_flush_postprocess):
@@ -302,7 +306,11 @@ def _wake_postprocess():
 
 def drain_jobs(intake, *, transcribe=run_transcribe, notify=notify_failure,
                postprocess=_wake_postprocess):
-    """Transcribe every queued Episode, oldest name first, until the queue is empty."""
+    """Transcribe every queued Episode, oldest name first, until the queue is empty.
+
+    If an outcome cannot be recorded (the job is still in the inbox and would be picked
+    again at once), stop and say so instead of looping. The next upload or restart retries.
+    """
     state["busy"] = True
     try:
         while True:
@@ -315,15 +323,20 @@ def drain_jobs(intake, *, transcribe=run_transcribe, notify=notify_failure,
             except Exception as exc:
                 log(f"transcribe could not start for {job.name}: {exc}")
                 rc = -1
+            try:
+                intake.finish(job, ok=(rc == 0))
+            except Exception as exc:
+                state["last"] = {"file": job.name, "status": f"stuck: {exc}"}
+                log(f"STUCK {job.name}: could not record outcome rc={rc}: {exc}")
+                notify(job.name, f"could not record outcome: {exc}")
+                return
             if rc == 0:
                 # transcribe.py has queued the Transcript for post-processing.
                 postprocess()
-                intake.finish(job, ok=True)
                 state["transcribed"] += 1
                 state["last"] = {"file": job.name, "status": "ok",
                                  "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
             else:
-                intake.finish(job, ok=False)
                 state["failed"] += 1
                 state["last"] = {"file": job.name, "status": f"failed rc={rc}"}
                 log(f"FAILED {job.name} rc={rc} (see {LOGDIR}/worker.log)")

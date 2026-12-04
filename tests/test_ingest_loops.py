@@ -89,3 +89,22 @@ def test_postprocess_is_retried_on_its_interval_without_any_upload():
     thread.start()
     thread.join(5)
     assert len(calls) == 3
+
+
+def test_a_step_that_raises_does_not_end_the_loop(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "LOGDIR", str(tmp_path))
+    monkeypatch.setattr(ingest, "LOG_FILE", str(tmp_path / "ingest.log"))
+    wake, stop, calls = threading.Event(), threading.Event(), []
+
+    def step():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        stop.set()
+
+    thread = threading.Thread(target=ingest.run_forever, args=(step, wake, 0.01, stop))
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert len(calls) == 2
+    assert "boom" in (tmp_path / "ingest.log").read_text()

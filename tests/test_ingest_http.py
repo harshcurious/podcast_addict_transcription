@@ -134,3 +134,21 @@ def test_token_in_query_never_reaches_the_log(server, tmp_path, monkeypatch):
     assert "GET /health" in text
     assert "secret" not in text
     assert "token=REDACTED" in text
+
+
+def test_drain_reports_and_stops_when_an_outcome_cannot_be_recorded(tmp_path, monkeypatch):
+    intake = Intake(tmp_path)
+    intake.accept(b"x", raw_name="ep.mp3")
+    notified, calls = [], []
+
+    def cannot_finish(job, ok):
+        calls.append(job.name)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(intake, "finish", cannot_finish)
+    ingest.drain_jobs(intake, transcribe=lambda job: 0,
+                      notify=lambda name, detail: notified.append((name, detail)),
+                      postprocess=lambda: None)
+    assert calls == ["ep.mp3"]  # stopped instead of picking the same job again
+    assert notified and notified[0][0] == "ep.mp3" and "disk full" in notified[0][1]
+    assert ingest.state["busy"] is False
