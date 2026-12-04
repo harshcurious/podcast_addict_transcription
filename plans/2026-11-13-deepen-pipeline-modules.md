@@ -18,7 +18,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 3 Ad classifier seam | Done | 2d1db45 | None found. |
 | 4 Durable queue | Done | 5549648 | None found: no `os.replace` left in `postprocess.py` or `hindsight_save.py`. |
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
-| 6 End-to-end check | Done on the Pi (2026-12-04) | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Covers this branch only: `origin/deepen-modules` has `146b8ce`, which is not merged here (see Deploy). |
+| 6 End-to-end check | Done on the Pi (2026-12-04), rerun on the merged code | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Rerun after merging `146b8ce`: same results. |
 | 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
 | Deploy | Not started | — | Waits for Task 7, an idle live queue, and the live checkout's uncommitted `ingest.py` edit (see Task 7, Open before deploy). `origin/deepen-modules` is merged. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
@@ -53,6 +53,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-02:** Live `ingest.py` smoke test under uv: `/health` returns `"ok": true`, and a logged `?token=` request shows `token=REDACTED`.
 - **2026-12-04:** Task 6 done on the Pi through herdr, from a bundle clone of this branch (not pushed): 71 tests pass on aarch64; the clip went through transcription, cleaning and pending retention; duplicate, corrupt and re-POST, redaction and reuse on retry all checked; live service untouched. Found that `origin/deepen-modules` (`146b8ce`) diverged from this branch; merge deferred at the owner's request.
 - **2026-12-04:** Merged `origin/deepen-modules` (`146b8ce`) at the owner's request. Four files conflicted (`clean_transcript_ai.py`, `ingest.py`, `intake.py`, `tests/test_ingest_http.py`), resolved as recorded under Task 7, Open before deploy. Added a test that a failing pass does not end `run_forever` (fails without the guard). 73 pass. Task 6 rerun on the merged code follows.
+- **2026-12-04:** Task 6 rerun on the Pi on the merged code (73 tests pass on aarch64): clip transcribed in 17.8 s, cleaned with one model call across five passes, retention pending; `index.jsonl` written after queueing; duplicate, corrupt `.failed` with digest released, re-POST `queued`, `token=REDACTED` with no token in any log, no STUCK or ERROR lines. Live `seen.json`, `out/`, `inbox/`, `staged/` and `git status` unchanged.
 
 ## Constraints found in the codebase
 
