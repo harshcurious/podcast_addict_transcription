@@ -5,6 +5,8 @@ Owns the staged/inbox/archive directories, the Sidecar files, the dedupe Ledger
 
 Standard library only, so it needs no third-party packages in the project environment.
 """
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +16,9 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+
+# Held by the archive cleanup while it deletes archived audio; see Intake._archive_lock.
+ARCHIVE_LOCK = "audio-cleanup.lock"
 
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac", ".mp4", ".m4b",
              ".wma", ".webm"}
@@ -258,7 +263,7 @@ class Intake:
         Success archives (or deletes) the audio. Failure keeps the audio as `.failed` and
         releases its digest from the Ledger, so the same Episode can be uploaded again.
         """
-        with self._lock:
+        with self._archive_lock(ok and self.keep_audio), self._lock:
             self._running.discard(job.name)
             if ok:
                 if self.keep_audio:
@@ -274,6 +279,24 @@ class Intake:
             seen = _read_json(self._ledger)
             if seen.pop(digest, None) is not None:
                 _write_json(self._ledger, seen, indent=1)
+
+    @contextlib.contextmanager
+    def _archive_lock(self, archiving):
+        """Wait for the archive cleanup before writing into archive/.
+
+        The cleanup (`audio_cleanup.py` on the Pi) holds logs/audio-cleanup.lock while it
+        verifies an archived file and deletes it; a file archived under the same name in
+        between would be deleted unverified. Taken before `self._lock`, so uploads are not
+        held up while the cleanup runs; only the worker waits.
+        """
+        if not archiving:
+            yield
+            return
+        path = os.path.join(self.root, "logs", ARCHIVE_LOCK)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def status(self):
         def audio(directory, suffix=""):

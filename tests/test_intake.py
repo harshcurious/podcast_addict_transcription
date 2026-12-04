@@ -218,3 +218,37 @@ def test_completing_a_staged_copy_identical_to_the_queued_one_drops_it(tmp_path)
     assert intake.complete("ep.mp3").status == "already_queued"
     assert not (tmp_path / "staged" / "ep.mp3").exists()
     assert (tmp_path / "inbox" / "ep.mp3").read_bytes() == b"same"
+
+
+def test_archiving_waits_for_the_cleanup_lock_but_uploads_do_not(tmp_path):
+    import fcntl
+    import threading
+
+    intake = Intake(tmp_path)
+    intake.accept(b"new audio", raw_name="ep.mp3")
+    job = intake.next_job()
+    (tmp_path / "logs").mkdir()
+    with open(tmp_path / "logs" / "audio-cleanup.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the cleanup is running
+        worker = threading.Thread(target=intake.finish, args=(job, True))
+        worker.start()
+        worker.join(0.3)
+        assert worker.is_alive()
+        assert not (tmp_path / "archive" / "ep.mp3").exists()
+        assert intake.accept(b"other", raw_name="other.mp3").status == "queued"
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        worker.join(5)
+    assert not worker.is_alive()
+    assert (tmp_path / "archive" / "ep.mp3").read_bytes() == b"new audio"
+
+
+def test_a_failure_does_not_wait_for_the_cleanup_lock(tmp_path):
+    import fcntl
+
+    intake = Intake(tmp_path)
+    intake.accept(b"audio", raw_name="ep.mp3")
+    (tmp_path / "logs").mkdir()
+    with open(tmp_path / "logs" / "audio-cleanup.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        intake.finish(intake.next_job(), ok=False)  # returns without the lock
+    assert (tmp_path / "inbox" / "ep.mp3.failed").exists()

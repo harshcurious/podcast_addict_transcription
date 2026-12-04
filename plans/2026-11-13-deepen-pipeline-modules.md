@@ -20,7 +20,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | 5 In-process stages | Done, with deviation | 129cb6d | `hindsight_save.py` keeps `load_transcript`; `build_payload` was not split out. `submit` and `retain` exist. `postprocess.py` has no `subprocess`. |
 | 6 End-to-end check | Done on the Pi (2026-12-04), rerun on the merged code | — (no code change) | Run from a standalone clone `~/pa-test` (`git bundle` of this branch, sent through herdr; not pushed). `PA_PYTHON` is that clone's uv venv, not the live one. Rerun after merging `146b8ce`: same results. |
 | 7 Use an online transcript before transcribing | Not started | — | New step (candidate 6). Mirrors the Mac backfill's order: publisher, third-party, YouTube, then ASR. |
-| Deploy | Not started | — | Waits for Task 7, an idle live queue, and the live checkout's uncommitted `ingest.py` edit (see Task 7, Open before deploy). `origin/deepen-modules` is merged. |
+| Deploy | In progress (2026-12-04) | — | Tasks 1–6 go first, at the owner's request; Task 7 will be a second deploy. The live `ingest.py` edit is ported into `Intake.finish`. |
 | Follow-up: SQLite | Not started | — | See the section at the end. |
 
 **Post-review fixes (2026-12-02), all made:**
@@ -54,6 +54,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 - **2026-12-04:** Task 6 done on the Pi through herdr, from a bundle clone of this branch (not pushed): 71 tests pass on aarch64; the clip went through transcription, cleaning and pending retention; duplicate, corrupt and re-POST, redaction and reuse on retry all checked; live service untouched. Found that `origin/deepen-modules` (`146b8ce`) diverged from this branch; merge deferred at the owner's request.
 - **2026-12-04:** Merged `origin/deepen-modules` (`146b8ce`) at the owner's request. Four files conflicted (`clean_transcript_ai.py`, `ingest.py`, `intake.py`, `tests/test_ingest_http.py`), resolved as recorded under Task 7, Open before deploy. Added a test that a failing pass does not end `run_forever` (fails without the guard). 73 pass. Task 6 rerun on the merged code follows.
 - **2026-12-04:** Task 6 rerun on the Pi on the merged code (73 tests pass on aarch64): clip transcribed in 17.8 s, cleaned with one model call across five passes, retention pending; `index.jsonl` written after queueing; duplicate, corrupt `.failed` with digest released, re-POST `queued`, `token=REDACTED` with no token in any log, no STUCK or ERROR lines. Live `seen.json`, `out/`, `inbox/`, `staged/` and `git status` unchanged.
+- **2026-12-04:** Owner asked to push and deploy now, ahead of Task 7. Ported the live checkout's archive-cleanup lock into `Intake.finish` (taken before the intake lock, so uploads are not blocked; two tests, one fails without the lock). 75 pass.
 
 ## Constraints found in the codebase
 
@@ -68,7 +69,7 @@ Updated after every step. The table is the authority. Checkboxes below are ticke
 | # | Decision | Default in this plan |
 |---|---|---|
 | D1 | What happens to a failed Episode | Its digest is released from `seen.json`, so re-uploading it from the phone queues it again. The `.failed` file is kept for inspection. No automatic retry. The owner is notified on Telegram through `hermes send` (`PA_NOTIFY_TARGET`, default `telegram`; empty disables). |
-| D2 | When changes reach the live service | Once, after Task 7, and only when the live queue is empty and the worker is idle. Before that, the whole pipeline is exercised with a small audio file in an isolated `PA_ROOT` on another port. |
+| D2 | When changes reach the live service | Twice. First the merged Tasks 1–6 (owner's request on 2026-12-04, ahead of Task 7), then Task 7 on its own. Each only when the live queue is empty and the worker is idle. Before each, the whole pipeline is exercised with a small audio file in an isolated `PA_ROOT` on another port. |
 | D3 | Commit shape | Branch `deepen-modules`, one commit per task, no pull requests, nothing pushed until asked. |
 | D4 | Scope of candidate 5 | Included. It also closes a gap where a Transcript is never cleaned if the service dies between transcription and queuing. |
 | D5 | Online transcripts before ASR on the Pi | On. Order: publisher, then third-party sites (`PA_THIRD_PARTY`), then YouTube only with `PA_YOUTUBE=1`. Local ASR runs only after every source gave a definite "no transcript" (404 or 410). Provisional until Task 7 starts. |
@@ -251,7 +252,7 @@ Smaller choices made without asking: flat modules rather than a package (keeps s
   - The backfill tests have only run on macOS. CI runs on Ubuntu, so check them there after the merge.
 - Confirm that Tasker sends the feed and episode URLs.
 - [x] Merge `origin/deepen-modules` (`146b8ce`, "Address review findings before deploy"). *Done 2026-12-04. Kept from it: the worker stops and notifies when an outcome cannot be recorded (now in `drain_jobs`), `finish` moves the audio before removing the Sidecar and hashes the audio when the digest is missing, `transcribe.py` imports `postprocess` before decoding and queues before writing the index row, and the stop-merge-start deploy steps. Superseded by this branch: its single-file `_write_atomic` (this branch replaces both files only after both are written) and its `worker_lock` / `postprocess_again` race fixes (the wake-driven loops cover both; see `test_ingest_loops.py`). Added while resolving: `run_forever` logs an exception from a pass and keeps waiting, so neither thread can die silently. 73 tests pass.*
-- The live checkout has an uncommitted edit to `ingest.py` (an `fcntl` lock around the archive move in `worker()`, used by the untracked `audio_cleanup.py`). `worker()` no longer exists, and `merge --ff-only` refuses to run over a modified file. Before the deploy, move that lock into `Intake.finish` on this branch and commit `audio_cleanup.py` with it, or set the edit aside.
+- [x] The live checkout had an uncommitted edit to `ingest.py`: an `fcntl` lock on `logs/audio-cleanup.lock` around the archive move in `worker()`, shared with the untracked `audio_cleanup.py` (weekly `podcast-audio-cleanup.timer`, deletes archived audio once Hindsight retention is verified). *Done 2026-12-04: `Intake.finish` takes that lock before its own lock, and only when archiving, so uploads are not held up while the cleanup runs. Tests: archiving waits and uploads do not; a failure does not wait. At deploy the live edit is stashed, not dropped. `audio_cleanup.py` and its test stay untracked; that test's `test_ingest_archive_write_waits_for_cleanup_lock` calls the removed `ingest.worker` and is superseded by the two tests in `tests/test_intake.py`. Checked that the new postprocess and Hindsight receipts carry every field the cleanup verifies, and that the Hindsight prefix is unchanged.*
 
 **Verification:**
 - Run: `uv run --locked pytest -q`. Expected: all pass, no network.
