@@ -12,6 +12,10 @@ Writes into <outdir>/<show-slug>/:
     <date>-<slug>.srt   subtitles
     <date>-<slug>.json  full segment data / metadata
 and appends one line to <outdir>/index.jsonl
+
+Another download of an Episode already transcribed (same Podcast Addict episode id) replaces
+that Transcript's files and lists the earlier audio in meta.replaces_audio_sha256; see
+transcript.episode_base.
 """
 import argparse
 import datetime as dt
@@ -24,7 +28,7 @@ import sys
 import time
 import unicodedata
 
-from transcript import Transcript
+from transcript import Transcript, episode_base
 
 DEFAULT_MODEL = os.environ.get("PA_MODEL", "base.en")
 DEFAULT_OUT = os.environ.get("PA_OUTDIR", os.path.expanduser("~/podcast-transcripts/out"))
@@ -143,7 +147,12 @@ def main():
     date = dt.datetime.now().strftime("%Y-%m-%d")
     folder = os.path.join(args.outdir, slugify(show) if show else "unknown-show")
     os.makedirs(folder, exist_ok=True)
-    base = os.path.join(folder, f"{date}-{slugify(title)}")
+    base, replaces = episode_base(os.path.join(folder, f"{date}-{slugify(title)}"),
+                                  os.path.basename(src), meta.get("sha256", ""))
+    base = str(base)
+    if replaces:
+        log(f"another download of an Episode already transcribed; replacing {base}.json "
+            f"(earlier audio {', '.join(s[:12] for s in replaces)})")
 
     out_meta = {
         "title": title,
@@ -172,6 +181,8 @@ def main():
         "segments": len(segments),
         "words": sum(len(s["text"].split()) for s in segments),
     }
+    if replaces:
+        out_meta["replaces_audio_sha256"] = replaces
 
     Transcript(base + ".json", out_meta, segments).save_raw()
     if postprocess:

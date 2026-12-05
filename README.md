@@ -152,9 +152,11 @@ seen.json               SHA-256 dedupe state (a failed episode is removed from i
                         so are .failed episodes left by older versions)
 ```
 
+Outputs are named `<transcription date>-<title slug>`. Podcast Addict sometimes downloads an Episode again with different bytes (other inserted ads); both files end in the same episode id (`<name>_51408.mp3`). The later download then replaces the earlier transcript in place, lists the earlier audio in `replaces_audio_sha256`, and once Hindsight has finished with the new transcript the earlier one's document is removed, so memory holds the Episode once. A different Episode that would get the same name gets `-<first 8 characters of its audio hash>` appended instead.
+
 ## Archived audio cleanup
 
-With `PA_KEEP_AUDIO=1`, `archive/` keeps every source file. `audio_cleanup.py --delete` removes an archived file only when it is at least a week old and its Episode is fully verified: postprocess and Hindsight Receipts present and consistent, transcript files present and non-empty, the Hindsight operation completed with no extraction errors, and the stored document identical to the Clean transcript. Anything else is skipped and logged with a reason in `logs/audio-cleanup.jsonl`; an Episode accepted without retention (no speech, or all ads) keeps its audio. Without `--delete` it only reports.
+With `PA_KEEP_AUDIO=1`, `archive/` keeps every source file. `audio_cleanup.py --delete` removes an archived file only when it is at least a week old and its Episode is fully verified: postprocess and Hindsight Receipts present and consistent, transcript files present and non-empty, the Hindsight operation completed with no extraction errors, and the stored document identical to the Clean transcript. Audio of an earlier download of an Episode (see Outputs) is deleted once the later download passes those checks and the earlier Hindsight document is gone. Anything else is skipped and logged with a reason in `logs/audio-cleanup.jsonl`; an Episode accepted without retention (no speech, or all ads) keeps its audio. Without `--delete` it only reports.
 
 ```bash
 uv run python audio_cleanup.py                # report what would be deleted

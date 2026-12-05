@@ -1,4 +1,4 @@
-import fcntl, hashlib, json, os, pathlib, tempfile, threading, unittest
+import fcntl, hashlib, json, os, pathlib, tempfile, threading, unittest, urllib.error, urllib.parse
 from unittest.mock import patch
 
 
@@ -63,6 +63,30 @@ class CleanupTests(unittest.TestCase):
   self.assertIn('"eligible"', (self.root/'logs'/'audio-cleanup.jsonl').read_text())
   with self.assertRaises(ValueError): c.run(self.root,True,0)
   self.assertTrue(self.audio.exists())
+ def _superseded(self, old_document_status=404, chain=True):
+  # A second download of the Episode took over the transcript: the fixture's files now
+  # belong to self.sha, and an older audio file (old.mp3) is the one it replaced.
+  old=self.root/'archive'/'old.mp3'; old.write_bytes(b'first download'); oldsha=hashlib.sha256(b'first download').hexdigest()
+  if chain: self.source.write_text(json.dumps({'meta':{'audio_sha256':self.sha,'replaces_audio_sha256':[oldsha]},'segments':[{'text':'hello'}]}))
+  (self.root/'postprocess-receipts'/f'{oldsha}.json').write_text(json.dumps({'audio_sha256':oldsha,'hindsight_bank':c.BANK,'completed_at':'yes','transcript_json':str(self.source),'clean_transcript':str(self.clean),'ads_manifest':str(self.ads)}))
+  olddoc='podcast:'+oldsha
+  def api(p):
+   if p=='documents/'+urllib.parse.quote(olddoc,safe=''):
+    if old_document_status==404: raise urllib.error.HTTPError(p,404,'not found',None,None)
+    return {'id':olddoc}
+   return self.operation if p.startswith('operations/') else self.remote
+  self.get.stop(); self.get=patch.object(c,'get',side_effect=api); self.get.start()
+  return old
+ def test_replaced_download_goes_once_the_replacement_verifies_and_its_document_is_gone(self):
+  old=self._superseded(); self.runjob(); self.assertFalse(old.exists()); self.assertFalse(self.audio.exists())
+ def test_replaced_download_stays_while_its_document_is_in_hindsight(self):
+  old=self._superseded(old_document_status=200); self.runjob(); self.assertTrue(old.exists()); self.assertFalse(self.audio.exists())
+  self.assertIn('replaced document still in Hindsight',(self.root/'logs'/'audio-cleanup.jsonl').read_text())
+ def test_replaced_download_stays_while_the_replacement_does_not_verify(self):
+  old=self._superseded(); self.remote['original_text']='wrong'; self.runjob(); self.assertTrue(old.exists())
+ def test_audio_the_transcript_does_not_name_as_replaced_stays(self):
+  old=self._superseded(chain=False); self.runjob(); self.assertTrue(old.exists())
+  self.assertIn('transcript audio hash mismatch',(self.root/'logs'/'audio-cleanup.jsonl').read_text())
  def test_cleanup_refuses_locked_archive(self):
   with (self.root/'logs'/'audio-cleanup.lock').open('a') as lock:
    fcntl.flock(lock,fcntl.LOCK_EX)

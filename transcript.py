@@ -11,6 +11,7 @@ Standard library only.
 """
 import json
 import pathlib
+import re
 from dataclasses import dataclass, field
 
 FRONT_MATTER_KEYS = ("title", "show", "source_file", "audio_duration", "model", "language",
@@ -74,6 +75,61 @@ def render_srt(segments):
         out += [str(i), f"{_srt_timestamp(seg['start'])} --> {_srt_timestamp(seg['end'])}",
                 seg["text"].strip(), ""]
     return "\n".join(out)
+
+
+_EPISODE_ID = re.compile(r"_(\d+)\.\w+$")
+
+
+def episode_id(source_file):
+    """The Podcast Addict episode id at the end of a downloaded file's name
+    (`<name>_51408.mp3`), or None. Every download of one Episode carries the same id."""
+    match = _EPISODE_ID.search(str(source_file or ""))
+    return match.group(1) if match else None
+
+
+def _read_meta(json_path):
+    try:
+        return json.loads(pathlib.Path(json_path).read_text(encoding="utf-8")).get("meta", {})
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def episode_base(default_base, source_file, audio_sha256):
+    """Choose `<base>` for a new Transcript, and the earlier downloads of the Episode it replaces.
+
+    Podcast Addict can download one Episode again with different bytes (other inserted ads).
+    The new Transcript then takes over the earlier one's files, and the earlier audio
+    hashes are returned so their Hindsight documents can be removed. Returns
+    `(base, replaced_audio_sha256_list)`.
+
+    - Same episode id as a Transcript already in this show's folder: that one's base.
+    - `default_base` taken by another audio file of the same Episode (same title and day,
+      ids equal or unknown): replaced. Taken by a different Episode, or unreadable:
+      `default_base` plus `-<first 8 of the hash>`, so nothing is overwritten.
+    """
+    default_base = pathlib.Path(default_base)
+    episode = episode_id(source_file)
+
+    def chain(old):
+        earlier = [*(old.get("replaces_audio_sha256") or []), old.get("audio_sha256")]
+        return [s for s in dict.fromkeys(earlier) if s and s != audio_sha256]
+
+    if episode and default_base.parent.is_dir():
+        for path in sorted(default_base.parent.glob("*.json")):
+            if path.name.endswith(".ads.json"):
+                continue
+            old = _read_meta(path)
+            if old and episode_id(old.get("source_file")) == episode:
+                return path.with_suffix(""), chain(old)
+
+    taken = default_base.with_name(default_base.name + ".json")
+    if not taken.exists():
+        return default_base, []
+    old = _read_meta(taken)
+    other = old and episode_id(old.get("source_file"))
+    if old is None or not old.get("audio_sha256") or (episode and other and other != episode):
+        return default_base.with_name(f"{default_base.name}-{(audio_sha256 or 'new')[:8]}"), []
+    return default_base, chain(old)
 
 
 def json_path_for(markdown_path):

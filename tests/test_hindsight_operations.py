@@ -166,3 +166,84 @@ def test_a_receipt_without_an_operation_is_left_alone(receipts, tmp_path):
     hindsight = Hindsight("completed")
     hindsight.get = lambda url, timeout: pytest.fail("asked about a skipped receipt")
     assert check(hindsight) == 0
+
+
+class Deletions:
+    def __init__(self, *answers):
+        self.answers, self.urls = list(answers), []
+
+    def __call__(self, url, timeout):
+        self.urls.append(url)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, "{}"
+
+
+def _replacing(tmp_path, *documents):
+    path = tmp_path / "receipts" / "a.json"
+    receipt = json.loads(path.read_text())
+    receipt["replaces_documents"] = list(documents)
+    path.write_text(json.dumps(receipt))
+
+
+def test_earlier_downloads_are_removed_from_hindsight_only_once_the_new_one_is_complete(
+        receipts, tmp_path):
+    check, receipt, _, _ = receipts
+    _replacing(tmp_path, "podcast:old1", "podcast:old2")
+    deletions = Deletions(200, 404)
+    hindsight = Hindsight("processing", "completed")
+
+    def run(at=T0):
+        return hindsight_save.check_operations(get=hindsight.get, post=hindsight.post,
+                                               delete=deletions, send=print, now=at)
+
+    assert run() == 1
+    assert deletions.urls == []
+    assert run() == 0
+    assert [u.rsplit("/", 1)[1] for u in deletions.urls] == ["podcast%3Aold1", "podcast%3Aold2"]
+    assert receipt()["replaced_documents_deleted"] == ["podcast:old1", "podcast:old2"]
+    hindsight.get = lambda url, timeout: pytest.fail("asked again")
+    assert run() == 0 and len(deletions.urls) == 2
+
+
+def test_a_removal_that_fails_is_tried_again(receipts, tmp_path):
+    _, receipt, _, logs = receipts
+    _replacing(tmp_path, "podcast:old")
+    deletions = Deletions(ConnectionRefusedError("down"), 500, 200)
+    hindsight = Hindsight("completed")
+    for expected in (1, 1, 0):
+        assert hindsight_save.check_operations(get=hindsight.get, post=hindsight.post,
+                                               delete=deletions, send=print, now=T0) == expected
+    assert receipt()["replaced_documents_deleted"] == ["podcast:old"]
+    assert sum("could not remove replaced document" in line for line in logs) == 2
+
+
+def test_a_receipt_never_removes_its_own_document(receipts, tmp_path):
+    _, _, _, _ = receipts
+    _replacing(tmp_path, "podcast:aa")
+    deletions = Deletions(200)
+    hindsight = Hindsight("completed")
+    hindsight_save.check_operations(get=hindsight.get, post=hindsight.post, delete=deletions,
+                                    send=print, now=T0)
+    assert deletions.urls == []
+
+
+def test_the_replaced_downloads_travel_from_the_transcript_to_the_receipt(tmp_path, monkeypatch):
+    from transcript import Transcript
+    monkeypatch.setattr(hindsight_save, "log", lambda line: None)
+    monkeypatch.setattr(hindsight_save, "QUEUE", DurableQueue(
+        tmp_path / "pending", tmp_path / "receipts", print))
+    transcript = Transcript(tmp_path / "ep.json", {
+        "title": "Ep", "audio_sha256": "new", "replaces_audio_sha256": ["old"]},
+        [{"start": 0.0, "end": 1.0, "text": "hi"}])
+    transcript.save_raw()
+
+    def accept(url, body, timeout):
+        return 200, json.dumps({"success": True, "operation_id": json.loads(body)["operation_id"]})
+
+    assert hindsight_save.retain(transcript.md_path, transcript.json_path, post=accept)
+    receipt, = [json.loads(p.read_text()) for p in (tmp_path / "receipts").iterdir()]
+    assert receipt["document_id"] == "podcast:new"
+    assert receipt["replaces_documents"] == ["podcast:old"]
+    assert receipt["title"] == "Ep"

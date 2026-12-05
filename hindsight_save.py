@@ -10,6 +10,7 @@ Pending requests are persisted before network I/O. Accepted requests move to rec
 Hindsight extracts facts later, and a failed extraction stays failed: check_operations()
 follows every accepted operation until Hindsight reports it completed, asks Hindsight to retry
 failed ones with growing gaps, and notifies the owner once if one keeps failing or stalls.
+Once a re-download of an Episode is complete, it removes the earlier downloads' documents.
 """
 import argparse
 import datetime as dt
@@ -19,6 +20,7 @@ import os
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -106,6 +108,7 @@ def load_transcript(md_path, json_path=None):
         "asr_model": str(meta.get("model") or ""),
         "language": str(meta.get("language") or ""),
         "transcribed_at": str(meta.get("transcribed_at") or ""),
+        "replaces_audio_sha256": ",".join(meta.get("replaces_audio_sha256") or []),
     }
     ads_path = Transcript(sidecar).ads_path
     if is_clean_path(md_path) and ads_path.exists():
@@ -144,11 +147,13 @@ def pending_name(document_id):
 
 def queue(md_path, json_path=None):
     payload, document_id, operation_id, content_sha = load_transcript(md_path, json_path)
+    replaced = payload["items"][0]["metadata"]["replaces_audio_sha256"]
     envelope = {
         "queued_at": dt.datetime.now().isoformat(timespec="seconds"),
         "document_id": document_id,
         "operation_id": operation_id,
         "content_sha256": content_sha,
+        "replaces_documents": [f"podcast:{s}" for s in replaced.split(",") if s],
         "payload": payload,
     }
     path = QUEUE.enqueue(pending_name(document_id), envelope)
@@ -160,6 +165,16 @@ def http_get(url, timeout):
     """GET; returns (status, response text)."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def http_delete(url, timeout):
+    """DELETE; returns (status, response text)."""
+    request = urllib.request.Request(url, method="DELETE")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", "replace")
@@ -199,6 +214,7 @@ def submit(envelope, post=http_post):
         "document_id": envelope["document_id"],
         "content_sha256": envelope["content_sha256"],
         "request_operation_id": envelope["operation_id"],
+        "replaces_documents": envelope.get("replaces_documents", []),
         "response": result,
     }
 
@@ -236,7 +252,33 @@ def _report(receipt, why, send):
     receipt["operation_reported"] = _now().isoformat(timespec="seconds")
 
 
-def check_operation(receipt, *, get=http_get, post=http_post, send=notify.send, now=None):
+def _undeleted(receipt):
+    """Documents of earlier downloads of this Episode still to be removed from Hindsight."""
+    done = receipt.get("replaced_documents_deleted") or []
+    return [d for d in receipt.get("replaces_documents") or []
+            if d not in done and d != receipt["document_id"]]
+
+
+def _delete_replaced(receipt, delete):
+    """Remove the earlier downloads' documents, now that this one is complete. A document
+    already gone counts as removed; any other answer is tried again next pass."""
+    for document in _undeleted(receipt):
+        url = (f"{API_URL}/v1/default/banks/{BANK_ID}/documents/"
+               f"{urllib.parse.quote(document, safe='')}")
+        try:
+            status, raw = delete(url, TIMEOUT)
+        except OSError as exc:
+            status, raw = None, str(exc)
+        if status in (200, 404):
+            receipt.setdefault("replaced_documents_deleted", []).append(document)
+            log(f"removed replaced document={document} (status {status}); "
+                f"the Episode is now document={receipt['document_id']}")
+        else:
+            log(f"ERROR could not remove replaced document={document}: {status} {raw[:300]}")
+
+
+def check_operation(receipt, *, get=http_get, post=http_post, delete=http_delete,
+                    send=notify.send, now=None):
     """Follow one accepted retention. Returns the updated Receipt, or None when nothing
     changed. Never raises for a Hindsight that is down: it is asked again next pass."""
     now = now or _now()
@@ -256,12 +298,14 @@ def check_operation(receipt, *, get=http_get, post=http_post, send=notify.send, 
         return None
 
     state = op.get("status")
-    before = dict(receipt)
+    before = json.loads(json.dumps(receipt))
     receipt["operation_status"] = state
     retries = int(receipt.get("operation_retries", 0))
     if state == "completed":
         receipt.pop("operation_next_retry_at", None)
-        log(f"operation completed document={receipt['document_id']} retries={retries}")
+        if before.get("operation_status") != "completed":
+            log(f"operation completed document={receipt['document_id']} retries={retries}")
+        _delete_replaced(receipt, delete)
     elif state in ("failed", "cancelled"):
         receipt["operation_error"] = str(op.get("error_message") or "")[:2000]
         due = receipt.get("operation_next_retry_at")
@@ -318,7 +362,8 @@ def _retried(receipt, now, why):
         f"document={receipt['document_id']} attempt={retries + 1}: {why}")
 
 
-def check_operations(*, get=http_get, post=http_post, send=notify.send, now=None):
+def check_operations(*, get=http_get, post=http_post, delete=http_delete, send=notify.send,
+                     now=None):
     """Follow up every Receipt whose operation has not completed. Returns how many are
     still unfinished."""
     unfinished = 0
@@ -329,12 +374,14 @@ def check_operations(*, get=http_get, post=http_post, send=notify.send, now=None
         except (OSError, ValueError) as exc:
             log(f"ERROR unreadable receipt {path.name}: {exc}")
             continue
-        if receipt.get("operation_status") == "completed" or "request_operation_id" not in receipt:
+        if "request_operation_id" not in receipt or (
+                receipt.get("operation_status") == "completed" and not _undeleted(receipt)):
             continue
-        updated = check_operation(receipt, get=get, post=post, send=send, now=now)
+        updated = check_operation(receipt, get=get, post=post, delete=delete, send=send,
+                                  now=now)
         if updated is not None:
             QUEUE.write_receipt(path.name, updated)
-        if receipt.get("operation_status") != "completed":
+        if receipt.get("operation_status") != "completed" or _undeleted(receipt):
             unfinished += 1
     if unfinished:
         log(f"operations check: {unfinished} not completed yet")

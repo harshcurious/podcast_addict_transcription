@@ -3,14 +3,16 @@
 
 An archived audio file is deleted only when it is at least a week old and every artifact
 of its Episode checks out: the postprocess and Hindsight Receipts, the transcript files,
-the completed Hindsight operation, and the stored document, byte for byte.
+the completed Hindsight operation, and the stored document, byte for byte. Audio of an
+earlier download of an Episode, whose transcript a later download took over, is deleted
+once the later one passes all of that and the earlier Hindsight document is gone.
 
 Root, bank, Hindsight URL, document text and Receipt names come from hindsight_save, so
 the check cannot drift from what the pipeline writes. Run weekly by
 podcast-audio-cleanup.timer (see systemd/). Holds logs/audio-cleanup.lock while it runs;
 Intake.finish waits for it before archiving.
 """
-import argparse, datetime, fcntl, hashlib, json, os, pathlib, re, stat, sys, time, urllib.parse, urllib.request
+import argparse, datetime, fcntl, hashlib, json, os, pathlib, re, stat, sys, time, urllib.error, urllib.parse, urllib.request
 
 import hindsight_save
 
@@ -25,6 +27,12 @@ def read_json(path): return json.loads(path.read_text(encoding='utf-8'))
 def get(path):
     with urllib.request.urlopen(API + path, timeout=20) as r:
         return json.load(r)
+def absent(path):
+    try: get(path)
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return True
+        raise
+    return False
 def check_path(path, root):
     p = pathlib.Path(path)
     if not p.is_absolute() or p.is_symlink() or not p.resolve().is_relative_to(root.resolve()): raise ValueError('unsafe artifact path')
@@ -44,7 +52,15 @@ def verify(root, sha):
     ads = check_path(post['ads_manifest'], out)
     if clean != source.with_suffix('.clean.md') or ads != source.with_suffix('.ads.json'): raise ValueError('artifact mismatch')
     transcript = read_json(source)
-    if transcript.get('meta',{}).get('audio_sha256') != sha: raise ValueError('transcript audio hash mismatch')
+    meta = transcript.get('meta',{})
+    if meta.get('audio_sha256') != sha:
+        # A later download of the same Episode took over this transcript (transcript.episode_base).
+        # This audio may go once the replacement is fully verified and this document is gone.
+        newer = meta.get('audio_sha256')
+        if sha not in (meta.get('replaces_audio_sha256') or []) or not newer or newer == sha: raise ValueError('transcript audio hash mismatch')
+        replacement = verify(root, newer)
+        if not absent('documents/' + urllib.parse.quote(docid,safe='')): raise ValueError('replaced document still in Hindsight')
+        return replacement
     segments = transcript.get('segments')
     if not isinstance(segments,list) or not segments or not any(isinstance(s,dict) and str(s.get('text','')).strip() for s in segments): raise ValueError('empty transcript')
     for p in (source.with_suffix('.md'), source.with_suffix('.srt'), ads, clean):
