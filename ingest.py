@@ -29,6 +29,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import notify
 from intake import Intake, UnsupportedAudio
 
 CODE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,10 +43,7 @@ TOKEN = os.environ.get("PA_TOKEN", "")
 MAX_BYTES = int(os.environ.get("PA_MAX_MB", "800")) * 1024 * 1024
 KEEP_AUDIO = os.environ.get("PA_KEEP_AUDIO", "1") not in ("0", "false", "no")
 REQUIRE_COMPLETED = os.environ.get("PA_REQUIRE_COMPLETED", "1").lower() not in ("0", "false", "no")
-NOTIFY_TARGET = os.environ.get("PA_NOTIFY_TARGET", "telegram").strip()
 RETRY_SECONDS = int(os.environ.get("PA_RETRY_SECONDS", "600"))
-HERMES = (os.environ.get("PA_NOTIFY_HERMES") or os.environ.get("PA_CLEAN_HERMES")
-          or os.path.expanduser("~/.local/bin/hermes"))
 
 # Set by uploads and /complete (work_wake) and after each transcript (postprocess_wake).
 # Both threads also run on their own: at startup, and the postprocess thread on RETRY_SECONDS.
@@ -285,19 +283,9 @@ def run_transcribe(job):
 
 def notify_failure(name, detail):
     """Tell the owner on their messaging platform that an Episode failed. Never raises."""
-    if not NOTIFY_TARGET:
-        return
-    message = (f"Podcast transcription failed: {name} ({detail}). "
-               "Download the episode again in Podcast Addict to retry. "
-               f"The audio is kept as inbox/{name}.failed.")
-    try:
-        proc = subprocess.run([HERMES, "send", "--to", NOTIFY_TARGET, "-q", message],
-                              capture_output=True, text=True, timeout=90)
-        if proc.returncode:
-            log(f"failure notification not sent rc={proc.returncode}: "
-                f"{(proc.stderr or proc.stdout).strip()[-300:]}")
-    except Exception as exc:
-        log(f"failure notification not sent: {exc}")
+    notify.send(f"Podcast transcription failed: {name} ({detail}). "
+                "Download the episode again in Podcast Addict to retry. "
+                f"The audio is kept as inbox/{name}.failed.", log)
 
 
 def _wake_postprocess():

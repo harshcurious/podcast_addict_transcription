@@ -6,6 +6,7 @@ import urllib.request
 import pytest
 
 import ingest
+import notify
 from intake import Intake
 
 
@@ -104,13 +105,13 @@ def test_worker_survives_a_transcriber_that_cannot_start(tmp_path):
 
 def test_notification_is_skipped_without_a_target_and_never_raises(monkeypatch):
     calls = []
-    monkeypatch.setattr(ingest.subprocess, "run", lambda *a, **k: calls.append(a) or 1 / 0)
-    monkeypatch.setattr(ingest, "NOTIFY_TARGET", "")
+    monkeypatch.setattr(notify.subprocess, "run", lambda *a, **k: calls.append(a) or 1 / 0)
+    monkeypatch.setattr(notify, "TARGET", "")
     ingest.notify_failure("ep.mp3", "rc=1")
     assert calls == []
-    monkeypatch.setattr(ingest, "NOTIFY_TARGET", "telegram")
+    monkeypatch.setattr(notify, "TARGET", "telegram")
     ingest.notify_failure("ep.mp3", "rc=1")
-    assert calls[0][0][:4] == [ingest.HERMES, "send", "--to", "telegram"]
+    assert calls[0][0][:4] == [notify.HERMES, "send", "--to", "telegram"]
 
 
 @pytest.mark.parametrize("line", [

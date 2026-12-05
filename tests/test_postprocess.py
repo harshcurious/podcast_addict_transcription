@@ -159,3 +159,17 @@ def test_transcript_whose_every_segment_is_an_ad_is_not_retained(pipeline):
     receipt = json.loads((root / "pp-receipts" / ("f" * 64 + ".json")).read_text())
     assert receipt["skipped"] == "every segment was removed as an ad"
     assert names(root / "hs-pending") == []
+
+
+def test_the_flush_command_also_follows_up_hindsight_operations(pipeline, monkeypatch):
+    calls = []
+    monkeypatch.setattr(postprocess, "flush", lambda: calls.append("flush") or 0)
+
+    def check():
+        calls.append("check")
+        raise RuntimeError("hindsight confused")
+
+    monkeypatch.setattr(hindsight_save, "check_operations", check)
+    monkeypatch.setattr("sys.argv", ["postprocess.py", "--flush"])
+    assert postprocess.main() == 0
+    assert calls == ["flush", "check"]

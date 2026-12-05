@@ -131,7 +131,7 @@ Important settings in `config.env`:
 - `PA_CLEAN_MODEL`: primary AI ad classifier
 - `PA_CLEAN_FALLBACK_MODELS`: comma-separated fallback order
 - `PA_HINDSIGHT_BANK`: defaults to `podcast-addict`
-- `PA_NOTIFY_TARGET`: `hermes send` target for failure messages, default `telegram`; empty disables
+- `PA_NOTIFY_TARGET`: `hermes send` target for failure messages (a failed Episode, a Hindsight extraction that keeps failing), default `telegram`; empty disables
 - `PA_RETRY_SECONDS`: seconds between retries of AI cleaning and Hindsight retention while anything is pending, default `600`
 - `PA_PYTHON`: interpreter for the transcription and post-processing child processes, default `.venv/bin/python` next to the code
 
@@ -162,6 +162,8 @@ uv run python audio_cleanup.py --ignore-age   # also check Episodes under a week
 ```
 
 The cleanup holds `logs/audio-cleanup.lock` while it runs, and the worker waits for it before archiving, so a file is never replaced between being verified and being deleted.
+
+Hindsight accepts a transcript at once and extracts facts from it later; that extraction can fail (rate limits, a misconfigured model) and Hindsight does not try a failed one again. Every postprocess pass (`postprocess.py --flush`, also `hindsight_save.py --check`) therefore asks Hindsight about each accepted transcript until its operation is `completed`, and records the outcome on the Receipt (`operation_status`, `operation_retries`, `operation_error`). A failed operation is retried after 10 minutes, 1 hour, 6 hours, then daily; one still pending a day after acceptance has any sub-operation that Hindsight put off retried at once. After three failed retries, or a day pending, the owner gets one message through `PA_NOTIFY_TARGET`.
 
 Raw `.md`, `.srt`, and `.json` files are never rewritten by the ad cleaner. The `.ads.json` file records selected segment IDs, intervals, model use, and reasons. If AI cleaning fails, the transcript remains pending and is not retained uncleaned in Hindsight. A transcript with no speech, or with every segment removed as an ad, is accepted without being retained.
 

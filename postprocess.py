@@ -119,9 +119,14 @@ def main():
     args = ap.parse_args()
     if args.transcript_json:
         queue(args.transcript_json)
-    if args.transcript_json or args.flush:
-        return flush()
-    ap.error("provide TRANSCRIPT_JSON or --flush")
+    if not (args.transcript_json or args.flush):
+        ap.error("provide TRANSCRIPT_JSON or --flush")
+    rc = flush()
+    try:
+        hindsight_save.check_operations()
+    except Exception as exc:
+        log(f"ERROR Hindsight operations check failed: {exc!r}")
+    return rc
 
 
 if __name__ == "__main__":

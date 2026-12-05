@@ -72,6 +72,10 @@ class DurableQueue:
             path.unlink(missing_ok=True)
         return still_pending
 
+    def write_receipt(self, filename, receipt):
+        """Replace a Receipt atomically, for a stage that records follow-up state on it."""
+        return self._write(self.receipts_dir / filename, receipt)
+
     def _quarantine(self, path, exc):
         target = path.with_name(path.name + ".corrupt")
         os.replace(path, target)
